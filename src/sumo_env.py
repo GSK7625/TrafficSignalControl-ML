@@ -3,7 +3,7 @@
 Action ID la chi so pha xanh GOC: 0..7 / 0,2,4.
 G=xanh uu tien, g=xanh nhuong duong, s=dung roi nhuong, y=vang, r=do.
 Luc chay se tat g/s; moi movement van duoc phuc vu co bao ve o pha khac.
-Xem reports/stage3/README.md ve thoi gian, lay mau va gioi han an toan.
+Xem LEARNING_GUIDE.md ve thoi gian, lay mau va gioi han an toan.
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ def yellow_state(green):
 
 
 class SumoEnv:
-    def __init__(self, map_name, output_dir=None, seed=23423, *, tripinfo=False):
+    def __init__(self, map_name, output_dir=None, seed=23423, *, tripinfo=False, gui=False):
         if map_name not in ("cologne1", "ingolstadt1"):
             raise ValueError("map_name must be cologne1 or ingolstadt1")
         if type(seed) is not int or not 0 <= seed < 2**31:
@@ -35,6 +35,7 @@ class SumoEnv:
         if tripinfo and output_dir is None:
             raise ValueError("tripinfo requires output_dir")
         self.tripinfo = tripinfo
+        self.gui = bool(gui)
         self.map_name = map_name
         self.config = ROOT / "data" / map_name / f"{map_name}.sumocfg"
         config = ET.parse(self.config).getroot()
@@ -99,11 +100,9 @@ class SumoEnv:
         for index in range(count):
             if not any(state[index] == "G" for state in self.green_states.values()):
                 raise ValueError(f"Movement {index} has no protected green service")
-        self.phase_foes = {}
         for phase, state in self.green_states.items():
             if len(state) != count or set(state) - set("Gr") or "G" not in state:
                 raise ValueError(f"Invalid green phase {phase}")
-            pairs = []
             for i in range(count):
                 for j in range(i + 1, count):
                     # Chuoi bit cua SUMO danh chi so 0 tu ben PHAI.
@@ -111,7 +110,6 @@ class SumoEnv:
                     if not foes or state[i] == "r" or state[j] == "r":
                         continue
                     raise ValueError(f"Conflicting protected greens: phase {phase}, {i}/{j}")
-            self.phase_foes[phase] = tuple(pairs)
         self.green_seconds = 30
         # ceil(1 + (2 * toc do tiep can toi da) / (2 * 3 m/s^2)); kiem tra trong stage3.
         self.yellow_seconds = 8 if map_name == "cologne1" else 6
@@ -126,11 +124,13 @@ class SumoEnv:
         self.close()
         self._clear_after = {}
         command = [
-            sumolib.checkBinary("sumo"), "-c", str(self.config),
+            sumolib.checkBinary("sumo-gui" if self.gui else "sumo"), "-c", str(self.config),
             "--step-length", "1", "--seed", str(self.seed),
             "--collision.check-junctions", "true", "--collision.action", "teleport",
             "--no-step-log", "true", "--duration-log.disable", "true",
         ]
+        if self.gui:
+            command += ["--start", "--quit-on-end"]
         if self.output_dir is not None:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             command += [

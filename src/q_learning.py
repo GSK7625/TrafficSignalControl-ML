@@ -17,17 +17,58 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from sumo_env import ROOT, SumoEnv
-from ql_reward import model_reward, reward_components, reward_config
-from training_schedule import episode_epsilon, episode_sumo_seed
 from evaluation_metrics import SIGNAL_FIELDS, write_signal_sample
 
 
 EXPLORATION_STRATEGIES = ("uniform", "untried-first")
-BUSIEST_STATE = "overdue-busiest-v1"
-RELATIVE_STATE = "overdue-relative-v1"
+STARVATION_SECONDS = 300
 
 
-def build_encoding(env, queue_bins=(0, 4), *, overdue_state=False, busiest_state=False, relative_state=False):
+def reward_config(weight):
+    if type(weight) not in (int, float) or not math.isfinite(weight) or weight < 0:
+        raise ValueError("starvation lambda must be finite and nonnegative")
+    if weight == 0:
+        return {"version": "mean-queue-v1", "lambda": 0.0}
+    return {"version": "mean-queue-edge-age-v1", "lambda": weight,
+            "threshold_seconds": STARVATION_SECONDS, "ramp_seconds": STARVATION_SECONDS}
+
+
+def model_reward(metadata):
+    if metadata["schema_version"] == 1 and "reward" not in metadata:
+        return reward_config(0)
+    config = metadata.get("reward")
+    if (metadata["schema_version"] != 2 or not isinstance(config, dict)
+            or config != reward_config(config.get("lambda"))):
+        raise ValueError("Unsupported or inconsistent Q-learning reward metadata")
+    return config
+
+
+def reward_components(mean_queue, oldest_age, weight):
+    """Tuoi cuoi action tinh bang giay. Phat chuan hoa tu 0 den 1."""
+    if not math.isfinite(mean_queue) or not math.isfinite(oldest_age) or min(mean_queue, oldest_age) < 0:
+        raise ValueError("Invalid queue or observed demand age")
+    penalty = min(1.0, max(0.0, (oldest_age - STARVATION_SECONDS) / STARVATION_SECONDS))
+    reward = -mean_queue - weight * penalty
+    if not math.isfinite(reward) or reward > 0:
+        raise ValueError("Invalid reward")
+    return penalty, reward
+
+
+def episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min):
+    """Giam epsilon tuyen tinh theo thu tu episode (bat dau tu 1)."""
+    if type(episode) is not int or episode < 1 or type(decay_episodes) is not int or decay_episodes < 1:
+        raise ValueError("Episode and decay length must be positive integers")
+    if not 0 <= epsilon_min <= epsilon_start <= 1:
+        raise ValueError("Require 0 <= epsilon_min <= epsilon_start <= 1")
+    if episode == 1:
+        return epsilon_start
+    if episode > decay_episodes or epsilon_start == epsilon_min:
+        return epsilon_min
+    return max(epsilon_min, epsilon_start - (epsilon_start - epsilon_min)
+               * (episode - 1) / (decay_episodes - 1))
+
+
+def build_encoding(env, queue_bins=(0, 4), *, overdue_state=False):
     """Dung quan he edge trong XML, khong dung link movement (vi bi lap lane)."""
     if (not queue_bins or queue_bins[0] != 0
             or any(type(x) is not int or x < 0 for x in queue_bins)
@@ -38,18 +79,10 @@ def build_encoding(env, queue_bins=(0, 4), *, overdue_state=False, busiest_state
     lane_edges = {lane.get("id"): edge.get("id")
                   for edge in net.findall("edge") for lane in edge.findall("lane")}
     encoding = {"queue_bins": list(queue_bins), "phase_ids": list(env.actions)}
-    if busiest_state and relative_state:
-        raise ValueError("Choose one incoming queue encoding")
-    if overdue_state or busiest_state or relative_state:
+    if overdue_state:
         if env.map_name != "cologne1":
             raise ValueError("The overdue-edge state experiment is for cologne1")
-        version = "overdue-edge-v1"
-        if relative_state:
-            version = RELATIVE_STATE
-            encoding["lead_gap"] = queue_bins[-1] + 1
-        elif busiest_state:
-            version = BUSIEST_STATE
-        encoding.update(state_version=version, overdue_seconds=300)
+        encoding.update(state_version="overdue-edge-v1", overdue_seconds=STARVATION_SECONDS)
     for side in ("incoming", "outgoing"):
         lanes = getattr(env, side + "_lanes")
         if len(lanes) != len(set(lanes)):
@@ -98,6 +131,7 @@ class EdgeDemand:
 
 def encode_state(state, encoding):
     """Gom queue theo edge, chia bin, noi ID pha va ma edge qua han neu model dung."""
+    bounds = encoding["queue_bins"]
     encoded = []
     for side in ("incoming", "outgoing"):
         lanes = encoding[side + "_lanes"]
@@ -109,19 +143,7 @@ def encode_state(state, encoding):
         lane_queue = dict(zip(lanes, queues))
         totals = [sum(lane_queue[lane] for lane in group["lanes"])
                   for group in encoding[side + "_groups"]]
-        if side == "incoming" and encoding.get("state_version") == BUSIEST_STATE:
-            encoded.extend(int(q > 0) for q in totals)
-            peak = max(totals)
-            encoded.append(totals.index(peak) + 1 if peak else 0)
-        else:
-            bounds = encoding["queue_bins"]
-            bins = [bisect_left(bounds, q) for q in totals]
-            if side == "incoming" and encoding.get("state_version") == RELATIVE_STATE:
-                highest, second = sorted(totals, reverse=True)[:2]
-                # Chi tach bin khi Overdue xep ca hai huong dong nhat vao cung bin cuoi.
-                if second > bounds[-1] and highest - second >= encoding["lead_gap"]:
-                    bins[totals.index(highest)] = len(bounds) + 1
-            encoded.extend(bins)
+        encoded.extend(bisect_left(bounds, q) for q in totals)
     if type(state["phase"]) is not int or state["phase"] not in encoding["phase_ids"]:
         raise ValueError("Only nonterminal states with a valid green phase can be encoded")
     encoded.append(state["phase"])
@@ -143,9 +165,8 @@ def get_q_values(q_table, state, actions, create=True, *, initial_q=0.0):
     return q_table[state]
 
 
-def choose_action(q_table, state, actions, epsilon=0.0, rng=None, *, update_counts=None,
-                  initial_q=0.0, tie_rng=None):
-    """Khi kham pha, uu tien cap (state, action) chua cap nhat neu co bo dem."""
+def choose_action(q_table, state, actions, epsilon=0.0, rng=None, *, update_counts=None, initial_q=0.0):
+    """Epsilon-greedy; khi kham pha, uu tien cap (state, action) chua cap nhat neu co bo dem."""
     if not 0 <= epsilon <= 1:
         raise ValueError("epsilon must be in [0, 1]")
     if epsilon > 0:
@@ -158,12 +179,7 @@ def choose_action(q_table, state, actions, epsilon=0.0, rng=None, *, update_coun
                     return rng.choice(untried)
             return rng.choice(actions)
     values = get_q_values(q_table, state, actions, create=False, initial_q=initial_q)
-    best = max(values)
-    if tie_rng is not None:
-        winners = [action for action, value in zip(actions, values) if value == best]
-        if len(winners) > 1:
-            return tie_rng.choice(winners)
-    return actions[values.index(best)]
+    return actions[values.index(max(values))]
 
 
 def update_q_value(q_table, state, action, reward, next_state, done, actions, alpha, gamma, *, initial_q=0.0):
@@ -195,21 +211,15 @@ def source_hashes(env):
 
 
 def make_metadata(env, *, episodes, alpha, gamma, epsilon_start, epsilon_min, exploration_seed,
-                  queue_bins=(0, 4), exploration_strategy="uniform", overdue_state=False, busiest_state=False,
-                  relative_state=False, starvation_lambda=0.0,
-                  epsilon_schedule="linear", decay_episodes=15, sumo_seeds=None, initial_q=0.0, train_tie_seed=None):
+                  queue_bins=(0, 4), exploration_strategy="uniform", overdue_state=False,
+                  starvation_lambda=0.0, decay_episodes=15, initial_q=0.0):
     if type(initial_q) not in (float, int) or not math.isfinite(initial_q):
         raise ValueError("initial_q must be finite")
-    if train_tie_seed is not None and (type(train_tie_seed) is not int or not 0 <= train_tie_seed < 2**31):
-        raise ValueError("train_tie_seed must be an integer in [0, 2**31)")
     if not 0 < alpha <= 1 or not 0 <= gamma <= 1:
         raise ValueError("alpha must be in (0, 1], gamma in [0, 1]")
     if type(episodes) is not int or episodes < 1:
         raise ValueError("episodes must be a positive integer")
-    episode_epsilon(1, decay_episodes, epsilon_start, epsilon_min, epsilon_schedule)
-    seeds = [env.seed] if sumo_seeds is None else list(sumo_seeds)
-    if episode_sumo_seed(1, seeds) != env.seed:
-        raise ValueError("Initial environment must use the first training SUMO seed")
+    episode_epsilon(1, decay_episodes, epsilon_start, epsilon_min)
     if type(exploration_seed) is not int or not 0 <= exploration_seed < 2**31:
         raise ValueError("exploration_seed must be an integer in [0, 2**31)")
     if exploration_strategy not in EXPLORATION_STRATEGIES:
@@ -217,19 +227,17 @@ def make_metadata(env, *, episodes, alpha, gamma, epsilon_start, epsilon_min, ex
     return {
         "schema_version": 2, "reward": reward_config(starvation_lambda),
         "algorithm": "Q-Learning", "map": env.map_name,
-        "actions": list(env.actions), "encoding": build_encoding(
-            env, queue_bins, overdue_state=overdue_state, busiest_state=busiest_state, relative_state=relative_state),
+        "actions": list(env.actions),
+        "encoding": build_encoding(env, queue_bins, overdue_state=overdue_state),
         "environment": environment_config(env), "source_hashes": source_hashes(env),
         "sumo_version": None,
         "training": {"alpha": alpha, "gamma": gamma, "discount_unit": "decision",
-                     "initial_q": initial_q, "train_tie_seed": train_tie_seed,
-                     "tie_break": "first in actions" if train_tie_seed is None else "random in train, first in evaluate",
-                     "episodes_trained": 0,
-                     "sumo_seed": env.seed if len(seeds) == 1 else None,
-                     "sumo_seeds": seeds, "exploration_seed": exploration_seed,
+                     "initial_q": initial_q, "tie_break": "first in actions",
+                     "episodes_trained": 0, "sumo_seed": env.seed,
+                     "exploration_seed": exploration_seed,
                      "exploration_strategy": exploration_strategy,
                      "episodes_planned": episodes,
-                     "epsilon_schedule": {"name": epsilon_schedule, "start": epsilon_start,
+                     "epsilon_schedule": {"name": "linear", "start": epsilon_start,
                                           "minimum": epsilon_min, "decay_episodes": decay_episodes}},
     }
 
@@ -255,18 +263,16 @@ def load_q_table(path, env, queue_bins=(0, 4)):
     if not isinstance(metadata.get("encoding"), dict):
         raise ValueError("Missing or invalid model encoding")
     overdue_state = "state_version" in metadata["encoding"]
-    busiest_state = metadata["encoding"].get("state_version") == BUSIEST_STATE
-    relative_state = metadata["encoding"].get("state_version") == RELATIVE_STATE
     expected = {"algorithm": "Q-Learning", "map": env.map_name,
-                "actions": list(env.actions), "encoding": build_encoding(
-                    env, queue_bins, overdue_state=overdue_state, busiest_state=busiest_state, relative_state=relative_state),
+                "actions": list(env.actions),
+                "encoding": build_encoding(env, queue_bins, overdue_state=overdue_state),
                 "environment": environment_config(env), "source_hashes": source_hashes(env)}
     for key, value in expected.items():
         if metadata.get(key) != value:
             raise ValueError(f"Model {key} does not match the environment")
     encoding = metadata["encoding"]
     incoming_count = len(encoding["incoming_groups"])
-    phase_index = incoming_count + int(busiest_state) + len(encoding["outgoing_groups"])
+    phase_index = incoming_count + len(encoding["outgoing_groups"])
     q_table = {}
     for row in payload["rows"]:
         state, values = row["state"], row["values"]
@@ -274,21 +280,7 @@ def load_q_table(path, env, queue_bins=(0, 4)):
                 or state[phase_index] not in env.actions
                 or (overdue_state and not 0 <= state[-1] <= incoming_count)):
             raise ValueError("Invalid encoded state in model")
-        bins = state[:phase_index]
-        if busiest_state:
-            flags, peak = state[:incoming_count], state[incoming_count]
-            if (any(x not in (0, 1) for x in flags) or not 0 <= peak <= incoming_count
-                    or bool(peak) != any(flags) or (peak and not flags[peak - 1])):
-                raise ValueError("Invalid incoming queues or busiest edge in model")
-            bins = state[incoming_count + 1:phase_index]
-        if relative_state:
-            lead = len(queue_bins) + 1
-            incoming = bins[:incoming_count]
-            if lead in incoming:
-                if incoming.count(lead) != 1 or lead - 1 not in incoming:
-                    raise ValueError("Invalid relative queue leader in model")
-                bins[incoming.index(lead)] = lead - 1  # bins la ban sao cua prefix; giu nguyen khoa Q.
-        if any(not 0 <= x <= len(queue_bins) for x in bins):
+        if any(not 0 <= x <= len(queue_bins) for x in state[:phase_index]):
             raise ValueError("Invalid encoded state in model")
         if (len(values) != len(env.actions)
                 or any(type(q) not in (int, float) or not math.isfinite(q) for q in values)):
@@ -300,16 +292,13 @@ def load_q_table(path, env, queue_bins=(0, 4)):
     return q_table, metadata
 
 
-def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=None,
-                update_counts=None, tie_rng=None):
-    """Quan ly mot tien trinh SUMO; ghi nhan cac chi so chung nhu FT/MP va bang chung cap nhat Q."""
+def run_episode(env, q_table, metadata, *, episode, epsilon, rng, update_counts=None):
+    """Chay mot episode train; ghi nhan chi so va bang chung cap nhat Q."""
     encoding = metadata["encoding"]
     settings = metadata["training"]
     reward_spec = model_reward(metadata)
     initial_q = settings.get("initial_q", 0.0)
-    if (training and settings.get("train_tie_seed") is not None) != (tie_rng is not None):
-        raise ValueError("Supply a tie RNG only for seeded train tie-breaking")
-    needs_counts = training and settings.get("exploration_strategy", "uniform") == "untried-first"
+    needs_counts = settings.get("exploration_strategy", "uniform") == "untried-first"
     if needs_counts != (update_counts is not None):
         raise ValueError("Supply update_counts only for untried-first training")
     output = env.output_dir
@@ -323,9 +312,8 @@ def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=N
         demand = EdgeDemand(env, encoding)
         demand.observe(state, env.begin)
         metadata["sumo_version"] = list(env.conn.getVersion())
-        run_metadata = {**metadata, "mode": "train" if training else "evaluate",
-                        "episode": episode, "sumo_seed": env.seed, "epsilon": epsilon,
-                        "exploration_seed": settings["exploration_seed"] if training else None,
+        run_metadata = {**metadata, "mode": "train", "episode": episode, "sumo_seed": env.seed,
+                        "epsilon": epsilon, "exploration_seed": settings["exploration_seed"],
                         "action_order": list(env.actions), "begin": env.begin, "end": env.end,
                         "incoming_lanes": env.incoming_lanes, "outgoing_lanes": env.outgoing_lanes}
         (output / "metadata.json").write_text(json.dumps(run_metadata, indent=2), encoding="utf-8")
@@ -345,7 +333,7 @@ def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=N
                 encoded = encode_state(state, encoding)
                 unseen += encoded not in q_table
                 action = choose_action(q_table, encoded, env.actions, epsilon, rng,
-                                       update_counts=update_counts, initial_q=initial_q, tie_rng=tie_rng)
+                                       update_counts=update_counts, initial_q=initial_q)
                 before = list(get_q_values(q_table, encoded, env.actions, create=False, initial_q=initial_q))
                 next_state, _, done, info = env.step(action)
                 demand.record_green(info["samples"])
@@ -355,11 +343,10 @@ def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=N
                 next_encoded = None if done else encode_state(next_state, encoding)
                 next_max = None if done else max(get_q_values(q_table, next_encoded, env.actions,
                                                               create=False, initial_q=initial_q))
-                if training:
-                    update_q_value(q_table, encoded, action, reward, next_encoded, done,
-                                   env.actions, settings["alpha"], settings["gamma"], initial_q=initial_q)
-                    if update_counts is not None:
-                        update_counts[encoded, action] += 1
+                update_q_value(q_table, encoded, action, reward, next_encoded, done,
+                               env.actions, settings["alpha"], settings["gamma"], initial_q=initial_q)
+                if update_counts is not None:
+                    update_counts[encoded, action] += 1
                 after = get_q_values(q_table, encoded, env.actions, create=False, initial_q=initial_q)
                 assert info["action"] == action and info["end"] <= env.end
                 if not done:
@@ -399,10 +386,9 @@ def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=N
     assert int(teleport_statistics["total"]) == teleports
     warnings = (output / "warnings.log").read_text(encoding="utf-8")
     result = {
-        "algorithm": "Q-Learning", "reward": reward_spec, "mode": "train" if training else "evaluate",
+        "algorithm": "Q-Learning", "reward": reward_spec, "mode": "train",
         "map": env.map_name, "episode": episode, "sumo_seed": env.seed,
-        "training_sumo_seed": env.seed if training else settings["sumo_seed"],
-        "exploration_seed": settings["exploration_seed"] if training else None,
+        "training_sumo_seed": env.seed, "exploration_seed": settings["exploration_seed"],
         "training_exploration_seed": settings["exploration_seed"], "epsilon": epsilon,
         "total_reward": total_reward, "queue_seconds": queue_seconds, "q_states": len(q_table),
         "unseen_decisions": unseen, "control_calls": steps, "action_counts": action_counts,
@@ -420,49 +406,42 @@ def run_episode(env, q_table, metadata, *, episode, training, epsilon=0.0, rng=N
     return result
 
 
-def write_summary_row(writer, result):
-    writer.writerow({key: json.dumps(result[key]) if isinstance(result[key], dict) else result[key]
-                     for key in writer.fieldnames})
-
-
 SUMMARY_FIELDS = ("map", "mode", "episode", "sumo_seed", "exploration_seed", "training_sumo_seed",
                   "training_exploration_seed", "epsilon", "total_reward", "queue_seconds", "q_states",
                   "unseen_decisions", "control_calls", "action_counts", "traci_collision_events",
                   "traci_teleport_starts", "simulation_seconds")
 
 
-def train(map_name, output, episodes, *, seed=None, exploration_seed=7,
+def write_summary_row(writer, result):
+    writer.writerow({key: json.dumps(result[key]) if isinstance(result[key], dict) else result[key]
+                     for key in writer.fieldnames})
+
+
+def train(map_name, output, episodes, *, seed=23423, exploration_seed=7,
           alpha=0.1, gamma=0.95, epsilon_start=1.0, epsilon_min=0.05, queue_bins=(0, 4),
-          exploration_strategy="uniform", overdue_state=False, busiest_state=False,
-          relative_state=False, starvation_lambda=0.0,
-          epsilon_schedule="linear", decay_episodes=15, sumo_seeds=None, initial_q=0.0, train_tie_seed=None):
+          exploration_strategy="uniform", overdue_state=False, starvation_lambda=0.0,
+          decay_episodes=15, initial_q=0.0):
     """Bat dau bang Q moi; giu mot RNG kham pha xuyen suot cac episode SUMO doc lap."""
     output = Path(output)
-    if seed is not None and sumo_seeds is not None:
-        raise ValueError("Choose either a fixed seed or a list of training SUMO seeds")
-    if sumo_seeds is None:
-        sumo_seeds = [23423 if seed is None else seed]
-    env = SumoEnv(map_name, seed=episode_sumo_seed(1, sumo_seeds))
+    env = SumoEnv(map_name, seed=seed)
     metadata = make_metadata(env, episodes=episodes, alpha=alpha, gamma=gamma,
                              epsilon_start=epsilon_start, epsilon_min=epsilon_min,
                              exploration_seed=exploration_seed, queue_bins=queue_bins,
                              exploration_strategy=exploration_strategy, overdue_state=overdue_state,
-                             busiest_state=busiest_state, relative_state=relative_state, epsilon_schedule=epsilon_schedule,
-                             decay_episodes=decay_episodes, sumo_seeds=sumo_seeds,
-                             initial_q=initial_q, train_tie_seed=train_tie_seed, starvation_lambda=starvation_lambda)
+                             starvation_lambda=starvation_lambda, decay_episodes=decay_episodes,
+                             initial_q=initial_q)
     output.mkdir(parents=True, exist_ok=False)
     rng = random.Random(exploration_seed)
-    tie_rng = None if train_tie_seed is None else random.Random(train_tie_seed)
     update_counts = Counter() if exploration_strategy == "untried-first" else None
     q_table = {}
     with (output / "training.csv").open("x", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=SUMMARY_FIELDS)
         writer.writeheader()
         for episode in range(1, episodes + 1):
-            epsilon = episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min, epsilon_schedule)
-            env = SumoEnv(map_name, output / f"episode_{episode:03d}", episode_sumo_seed(episode, sumo_seeds))
-            result = run_episode(env, q_table, metadata, episode=episode, training=True,
-                                 epsilon=epsilon, rng=rng, update_counts=update_counts, tie_rng=tie_rng)
+            epsilon = episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min)
+            env = SumoEnv(map_name, output / f"episode_{episode:03d}", seed)
+            result = run_episode(env, q_table, metadata, episode=episode,
+                                 epsilon=epsilon, rng=rng, update_counts=update_counts)
             metadata["training"]["episodes_trained"] = episode
             save_q_table(env.output_dir / "q_table.json", q_table, metadata)
             write_summary_row(writer, result)
@@ -472,65 +451,33 @@ def train(map_name, output, episodes, *, seed=None, exploration_seed=7,
     return q_table, metadata
 
 
-def evaluate(map_name, model, output, *, seed=42, queue_bins=(0, 4)):
-    """Tai bang Q tuong thich, dung epsilon=0, khong cap nhat hay chen them dong Q."""
-    env = SumoEnv(map_name, output, seed)
-    q_table, metadata = load_q_table(model, env, queue_bins)
-    result = run_episode(env, q_table, metadata, episode=1, training=False)
-    with (env.output_dir / "evaluation.csv").open("x", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=SUMMARY_FIELDS)
-        writer.writeheader()
-        write_summary_row(writer, result)
-    print(json.dumps(result), flush=True)
-    return result
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="mode", required=True)
-    training = commands.add_parser("train", help="Train a fresh Q-table; no resume or overwrite")
-    evaluation = commands.add_parser("evaluate", help="Load a Q-table and run greedy evaluation")
-    for command in (training, evaluation):
-        command.add_argument("map", choices=("cologne1", "ingolstadt1"))
-        command.add_argument("--output", type=Path, required=True)
-        command.add_argument("--queue-bins", type=int, nargs="+", default=[0, 4],
-                             help="Inclusive queue upper bounds; Stage8: 0 4 14")
-    training.add_argument("--episodes", type=int, required=True)
-    training.add_argument("--starvation-lambda", type=float, default=0.0, help="Weight of observed edge starvation")
-    training.add_argument("--initial-q", type=float, default=0.0, help="Initial value for each new Q cell")
-    training.add_argument("--train-tie-seed", type=int, help="Sample tied greedy actions during training only")
-    seeds = training.add_mutually_exclusive_group()
-    seeds.add_argument("--seed", type=int, help="Fixed training SUMO seed (default: 23423)")
-    seeds.add_argument("--sumo-seeds", type=int, nargs="+", help="Cycle through these training SUMO seeds")
-    training.add_argument("--epsilon-schedule", choices=("linear", "exponential"), default="linear")
-    training.add_argument("--decay-episodes", type=int, default=15, help="Fixed decay length across budgets")
-    evaluation.add_argument("--seed", type=int, default=42)
-    training.add_argument("--overdue-state", action="store_true",
-                          help="Cologne1: append the oldest queued edge without green for at least 300 s")
-    incoming = training.add_mutually_exclusive_group()
-    incoming.add_argument("--busiest-state", action="store_true",
-                          help="Cologne1: use incoming queue presence and busiest edge with the overdue edge")
-    incoming.add_argument("--relative-state", action="store_true",
-                          help="Cologne1: mark a clear leader among congested incoming edges in the Overdue state")
-    training.add_argument("--exploration-seed", type=int, default=7)
-    training.add_argument("--exploration-strategy", choices=EXPLORATION_STRATEGIES, default="uniform",
-                          help="untried-first explores actions not yet updated in the current state first")
-    training.add_argument("--alpha", type=float, default=.1)
-    training.add_argument("--gamma", type=float, default=.95)
-    training.add_argument("--epsilon-start", type=float, default=1)
-    training.add_argument("--epsilon-min", type=float, default=.05)
-    evaluation.add_argument("--model", type=Path, required=True)
+    parser.add_argument("map", choices=("cologne1", "ingolstadt1"))
+    parser.add_argument("--episodes", type=int, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=23423, help="SUMO seed")
+    parser.add_argument("--exploration-seed", type=int, default=7)
+    parser.add_argument("--alpha", type=float, default=0.1)
+    parser.add_argument("--gamma", type=float, default=0.95)
+    parser.add_argument("--epsilon-start", type=float, default=1.0)
+    parser.add_argument("--epsilon-min", type=float, default=0.05)
+    parser.add_argument("--decay-episodes", type=int, default=15)
+    parser.add_argument("--queue-bins", type=int, nargs="+", default=[0, 4],
+                        help="Inclusive queue upper bounds; vi du: 0 4 hoac 0 4 14")
+    parser.add_argument("--overdue-state", action="store_true",
+                        help="Cologne1: them ma edge co queue cho xanh lau nhat >= 300 s")
+    parser.add_argument("--starvation-lambda", type=float, default=0.0,
+                        help="Trong so phat edge cho xanh qua 300 s trong reward")
+    parser.add_argument("--exploration-strategy", choices=EXPLORATION_STRATEGIES, default="uniform")
+    parser.add_argument("--initial-q", type=float, default=0.0, help="Gia tri Q khoi dau cho state moi")
     args = parser.parse_args()
-    if args.mode == "train":
-        train(args.map, args.output, args.episodes, seed=args.seed,
-              exploration_seed=args.exploration_seed, alpha=args.alpha, gamma=args.gamma,
-              exploration_strategy=args.exploration_strategy, overdue_state=args.overdue_state,
-              busiest_state=args.busiest_state, relative_state=args.relative_state, sumo_seeds=args.sumo_seeds,
-              initial_q=args.initial_q, train_tie_seed=args.train_tie_seed, starvation_lambda=args.starvation_lambda,
-              epsilon_schedule=args.epsilon_schedule, decay_episodes=args.decay_episodes,
-              epsilon_start=args.epsilon_start, epsilon_min=args.epsilon_min, queue_bins=args.queue_bins)
-    else:
-        evaluate(args.map, args.model, args.output, seed=args.seed, queue_bins=args.queue_bins)
+    train(args.map, args.output, args.episodes, seed=args.seed,
+          exploration_seed=args.exploration_seed, alpha=args.alpha, gamma=args.gamma,
+          epsilon_start=args.epsilon_start, epsilon_min=args.epsilon_min,
+          decay_episodes=args.decay_episodes, queue_bins=args.queue_bins,
+          overdue_state=args.overdue_state, starvation_lambda=args.starvation_lambda,
+          exploration_strategy=args.exploration_strategy, initial_q=args.initial_q)
 
 
 if __name__ == "__main__":

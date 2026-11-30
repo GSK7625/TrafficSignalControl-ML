@@ -40,7 +40,6 @@ def test_yellow_closes_every_open_movement_including_shared_and_yielding():
 def test_runtime_closes_yielding_movements_without_losing_any_link(name):
     env = SumoEnv(name)
     assert all(set(state) <= {"G", "r"} for state in env.green_states.values())
-    assert all(not pairs for pairs in env.phase_foes.values())
     for index, _, _, _ in env.links:
         assert any(state[index] == "G" for state in env.green_states.values())
 
@@ -170,3 +169,8 @@ def test_bus_tail_is_tracked_after_front_passes_short_outgoing_edge():
     assert env._junction_vehicles() == ("bus",)
     distance = 113.1
     assert env._junction_vehicles() == ()
+
+
+def test_gui_flag_defaults_false_and_accepts_true():
+    assert SumoEnv("ingolstadt1").gui is False
+    assert SumoEnv("ingolstadt1", gui=True).gui is True

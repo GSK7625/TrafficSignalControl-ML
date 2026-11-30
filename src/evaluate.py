@@ -20,7 +20,6 @@ from sumo_env import ROOT, SumoEnv
 from evaluation_metrics import SIGNAL_FIELDS, read_metrics, requested_trips, write_signal_sample
 
 
-SEEDS = (42, 12345, 2026, 2027, 2028)
 MAPS = ('cologne1', 'ingolstadt1')
 ALGORITHMS = ('FT', 'MP', 'QL')
 
@@ -59,7 +58,7 @@ def greedy_steps(env, table, encoding, guard_seconds=None, *, initial_q=0.0, sta
 
 
 def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=None,
-                   queue_bins=(0, 4), guard_seconds=None, expect_starvation_lambda=None):
+                   queue_bins=(0, 4), guard_seconds=None, gui=False):
     """Chay mot luot voi ghi nhan dung chung. horizon chi dung cho kiem thu tich hop ngan."""
     if algorithm not in ALGORITHMS:
         raise ValueError('algorithm must be FT, MP or QL')
@@ -68,19 +67,15 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
     if guard_seconds is not None and (algorithm != 'QL' or type(guard_seconds) is not int or guard_seconds <= 0):
         raise ValueError('guard_seconds requires QL and a positive integer')
     output = Path(output).resolve()
-    env = SumoEnv(map_name, output, seed, tripinfo=True)
+    env = SumoEnv(map_name, output, seed, tripinfo=True, gui=gui)
     table = metadata = before_table = None
     model_before = None
     reward_spec = None
-    if expect_starvation_lambda is not None and algorithm != 'QL':
-        raise ValueError('A reward expectation requires QL')
     if model is not None:
         model = Path(model).resolve()
         model_before = sha256(model)
         table, metadata = ql.load_q_table(model, env, queue_bins)
         reward_spec = ql.model_reward(metadata)
-        if expect_starvation_lambda is not None and reward_spec != ql.reward_config(expect_starvation_lambda):
-            raise ValueError('Model reward differs from expected validation arm')
         before_table = copy.deepcopy(table)
     if horizon is not None:
         if type(horizon) is not int or not 0 < horizon <= env.end - env.begin:
@@ -183,33 +178,17 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--algorithm', choices=ALGORITHMS)
-    parser.add_argument('--map', choices=MAPS)
+    parser.add_argument('--algorithm', choices=ALGORITHMS, required=True)
+    parser.add_argument('--map', choices=MAPS, required=True)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--model', type=Path)
     parser.add_argument('--queue-bins', type=int, nargs='+', default=[0, 4])
     parser.add_argument('--guard-seconds', type=int, help='Optional observed incoming-edge service constraint')
-    parser.add_argument('--expect-starvation-lambda', type=float, help='Reject a Q model from another reward arm')
+    parser.add_argument('--gui', action='store_true', help='Mo giao dien sumo-gui de xem truc quan')
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--all', action='store_true', help='Run the predefined 30 runs into a NEW directory')
     args = parser.parse_args()
-    if args.all:
-        if (args.algorithm or args.map or args.model or args.guard_seconds is not None
-                or args.expect_starvation_lambda is not None or args.queue_bins != [0, 4]):
-            parser.error('--all requires original settings and cannot use algorithm/map/model/guard')
-        args.output.mkdir(parents=True, exist_ok=False)
-        for map_name in MAPS:
-            for seed in SEEDS:
-                for algorithm in ALGORITHMS:
-                    model = ROOT / f'reports/stage5/train/{map_name}/{map_name}_q_table.json' if algorithm == 'QL' else None
-                    run_evaluation(map_name, algorithm, seed,
-                                   args.output / map_name / algorithm / f'seed_{seed}', model)
-    else:
-        if args.algorithm is None or args.map is None:
-            parser.error('--algorithm and --map required without --all')
-        run_evaluation(args.map, args.algorithm, args.seed, args.output, args.model,
-                       queue_bins=args.queue_bins, guard_seconds=args.guard_seconds,
-                       expect_starvation_lambda=args.expect_starvation_lambda)
+    run_evaluation(args.map, args.algorithm, args.seed, args.output, args.model,
+                   queue_bins=args.queue_bins, guard_seconds=args.guard_seconds, gui=args.gui)
 
 
 if __name__ == '__main__':

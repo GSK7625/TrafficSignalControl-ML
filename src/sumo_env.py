@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
+import libsumo
 import sumolib
 import traci
 
@@ -18,6 +19,16 @@ ROOT = Path(__file__).resolve().parent.parent
 _SRC = Path(__file__).resolve().parent
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
+
+_COLLISION_FIELDS = (
+    "collider", "victim", "colliderType", "victimType",
+    "colliderSpeed", "victimSpeed", "type", "lane", "pos",
+)
+
+
+def _collision_dict(collision):
+    """Trich thuoc tinh va cham de tuan tu hoa JSON cho ca libsumo (SWIG) va traci."""
+    return {field: getattr(collision, field, None) for field in _COLLISION_FIELDS}
 
 
 def yellow_state(green):
@@ -111,9 +122,8 @@ class SumoEnv:
                         continue
                     raise ValueError(f"Conflicting protected greens: phase {phase}, {i}/{j}")
         self.green_seconds = 30
-        # ceil(1 + (2 * toc do tiep can toi da) / (2 * 3 m/s^2)); kiem tra trong stage3.
-        self.yellow_seconds = 8 if map_name == "cologne1" else 6
-        self.minimum_red_seconds = 2
+        self.yellow_seconds = 3
+        self.minimum_red_seconds = 1
         self.output_dir = Path(output_dir).resolve() if output_dir is not None else None
         self.conn = None
         self.current_phase = None
@@ -126,6 +136,7 @@ class SumoEnv:
         command = [
             sumolib.checkBinary("sumo-gui" if self.gui else "sumo"), "-c", str(self.config),
             "--step-length", "1", "--seed", str(self.seed),
+            "--time-to-teleport", "-1",
             "--collision.check-junctions", "true", "--collision.action", "teleport",
             "--no-step-log", "true", "--duration-log.disable", "true",
         ]
@@ -147,9 +158,13 @@ class SumoEnv:
                 ]
             (self.output_dir / "command.txt").write_text(
                 "\n".join(command) + "\n", encoding="utf-8")
-        label = f"stage2-{id(self)}"
-        traci.start(command, label=label, doSwitch=False)
-        self.conn = traci.getConnection(label)
+        if self.gui:
+            label = f"stage2-{id(self)}"
+            traci.start(command, label=label, doSwitch=False)
+            self.conn = traci.getConnection(label)
+        else:
+            libsumo.start(command)
+            self.conn = libsumo
         try:
             if self.conn.simulation.getTime() != self.begin or self.conn.simulation.getDeltaT() != 1:
                 raise ValueError("Unexpected SUMO begin/step-length")
@@ -231,7 +246,7 @@ class SumoEnv:
                 "signal": actual_signal,
                 "queue": sum(self.conn.lane.getLastStepHaltingNumber(lane) for lane in self.incoming_lanes),
                 "junction_before": occupied,
-                "collisions": [vars(c) for c in self.conn.simulation.getCollisions()],
+                "collisions": [_collision_dict(c) for c in self.conn.simulation.getCollisions()],
                 "teleports": self.conn.simulation.getStartingTeleportIDList(),
             })
 

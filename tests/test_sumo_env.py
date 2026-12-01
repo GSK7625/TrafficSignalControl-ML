@@ -96,25 +96,25 @@ def test_same_action_no_transition_and_reward_uses_all_samples():
 
 
 def test_changed_action_reward_includes_yellow_red_and_green():
-    env = clock_env((2,) * 8 + (4,) * 2 + (1,) * 30)
+    env = clock_env((2,) * 3 + (4,) * 1 + (1,) * 30)
     state, reward, done, info = env.step(1)
-    assert reward == pytest.approx(-54 / 40)
-    assert info["durations"] == {"yellow": 8, "all_red": 2, "green": 30}
+    assert reward == pytest.approx(-40 / 34)
+    assert info["durations"] == {"yellow": 3, "all_red": 1, "green": 30}
     assert state["phase"] == 1 and not done
-    assert [s["signal"] for s in info["samples"][:8]] == ["rrrrrrrrrryyyyyrrrrr"] * 8
-    assert all(s["signal"] == "r" * 20 for s in info["samples"][8:10])
+    assert [s["signal"] for s in info["samples"][:3]] == ["rrrrrrrrrryyyyyrrrrr"] * 3
+    assert all(s["signal"] == "r" * 20 for s in info["samples"][3:4])
 
 
 def test_all_red_waits_for_clearance_instead_of_opening_after_two_seconds():
     env = clock_env()
-    env._junction_vehicles = lambda: ("tail",) if env.conn.time < env.begin + 13 else ()
+    env._junction_vehicles = lambda: ("tail",) if env.conn.time < env.begin + 7 else ()
     _, _, _, info = env.step(1)
-    assert info["durations"] == {"yellow": 8, "all_red": 5, "green": 30}
+    assert info["durations"] == {"yellow": 3, "all_red": 4, "green": 30}
 
 
 @pytest.mark.parametrize("end_offset,stage,phase", [
-    (2, "yellow", None), (9, "all_red", None),
-    (10, "all_red", None), (11, "green", 1),
+    (2, "yellow", None), (3, "yellow", None),
+    (4, "all_red", None), (5, "green", 1),
 ])
 def test_end_cuts_transition_or_green_without_advancing_past_end(end_offset, stage, phase):
     env = clock_env()
@@ -130,7 +130,7 @@ def test_end_cuts_transition_or_green_without_advancing_past_end(end_offset, sta
 
 def test_blocked_junction_stays_red_until_episode_end():
     env = clock_env()
-    env.end = env.begin + 12
+    env.end = env.begin + 7
     env._junction_vehicles = lambda: ("blocked",)
     state, _, done, info = env.step(1)
     assert done and state["phase"] is None

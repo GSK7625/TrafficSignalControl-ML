@@ -1,0 +1,310 @@
+{
+  "map": "cologne1",
+  "name": "QL_pd_ep100",
+  "algorithm": "QL",
+  "seed": 42,
+  "begin": 25200.0,
+  "end": 28800.0,
+  "step_length": 1.0,
+  "sumo_version": [
+    22,
+    "SUMO 1.28.0"
+  ],
+  "environment": {
+    "begin": 25200.0,
+    "end": 28800.0,
+    "green_seconds": 30,
+    "yellow_seconds": 3,
+    "minimum_all_red_seconds": 1,
+    "runtime_green_states": [
+      [
+        0,
+        "rrrrrrrrrrGGGGGrrrrr"
+      ],
+      [
+        1,
+        "GGGGGrrrrrrrrrrrrrrr"
+      ],
+      [
+        2,
+        "GGGrrrrrrrGGGrrrrrrr"
+      ],
+      [
+        3,
+        "rrrGGrrrrrrrrGGrrrrr"
+      ],
+      [
+        4,
+        "rrrrrGGGGGrrrrrrrrrr"
+      ],
+      [
+        5,
+        "rrrrrrrrrrrrrrrGGGGG"
+      ],
+      [
+        6,
+        "rrrrrGGGrrrrrrrGGGrr"
+      ],
+      [
+        7,
+        "rrrrrrrrGGrrrrrrrrGG"
+      ]
+    ]
+  },
+  "actions": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "tls_id": "cluster_357187_359543",
+  "incoming_lanes": [
+    "-32038056#3_0",
+    "-32038056#3_1",
+    "23429231#1_0",
+    "23429231#1_1",
+    "27115123#3_0",
+    "27115123#3_1",
+    "28198821#3_0",
+    "28198821#3_1"
+  ],
+  "outgoing_lanes": [
+    "-28198821#4_0",
+    "-28198821#4_1",
+    "32038051#0_0",
+    "32038051#0_1",
+    "32038056#0_0",
+    "32038056#0_1",
+    "32324544#0_0",
+    "32324544#0_1"
+  ],
+  "controlled_links": [
+    [
+      0,
+      "-32038056#3_0",
+      "32038051#0_0",
+      ":cluster_357187_359543_0_0"
+    ],
+    [
+      1,
+      "-32038056#3_0",
+      "-28198821#4_0",
+      ":cluster_357187_359543_1_0"
+    ],
+    [
+      2,
+      "-32038056#3_1",
+      "-28198821#4_1",
+      ":cluster_357187_359543_1_1"
+    ],
+    [
+      3,
+      "-32038056#3_1",
+      "32324544#0_1",
+      ":cluster_357187_359543_3_0"
+    ],
+    [
+      4,
+      "-32038056#3_1",
+      "32038056#0_1",
+      ":cluster_357187_359543_4_0"
+    ],
+    [
+      5,
+      "23429231#1_0",
+      "32038056#0_0",
+      ":cluster_357187_359543_5_0"
+    ],
+    [
+      6,
+      "23429231#1_0",
+      "32038051#0_0",
+      ":cluster_357187_359543_6_0"
+    ],
+    [
+      7,
+      "23429231#1_1",
+      "32038051#0_1",
+      ":cluster_357187_359543_6_1"
+    ],
+    [
+      8,
+      "23429231#1_1",
+      "-28198821#4_1",
+      ":cluster_357187_359543_8_0"
+    ],
+    [
+      9,
+      "23429231#1_1",
+      "32324544#0_1",
+      ":cluster_357187_359543_9_0"
+    ],
+    [
+      15,
+      "27115123#3_0",
+      "-28198821#4_0",
+      ":cluster_357187_359543_15_0"
+    ],
+    [
+      16,
+      "27115123#3_0",
+      "32324544#0_0",
+      ":cluster_357187_359543_16_0"
+    ],
+    [
+      17,
+      "27115123#3_1",
+      "32324544#0_1",
+      ":cluster_357187_359543_16_1"
+    ],
+    [
+      18,
+      "27115123#3_1",
+      "32038056#0_1",
+      ":cluster_357187_359543_18_0"
+    ],
+    [
+      19,
+      "27115123#3_1",
+      "32038051#0_1",
+      ":cluster_357187_359543_19_0"
+    ],
+    [
+      10,
+      "28198821#3_0",
+      "32324544#0_0",
+      ":cluster_357187_359543_10_0"
+    ],
+    [
+      11,
+      "28198821#3_0",
+      "32038056#0_0",
+      ":cluster_357187_359543_11_0"
+    ],
+    [
+      12,
+      "28198821#3_1",
+      "32038056#0_1",
+      ":cluster_357187_359543_11_1"
+    ],
+    [
+      13,
+      "28198821#3_1",
+      "32038051#0_1",
+      ":cluster_357187_359543_13_0"
+    ],
+    [
+      14,
+      "28198821#3_1",
+      "-28198821#4_1",
+      ":cluster_357187_359543_14_0"
+    ]
+  ],
+  "source_hashes": {
+    "data/cologne1/cologne1.net.xml": "99fc6bcfa9b048464234afa8fa30b52e4d7ea06ee696823b8cac00dc0709800c",
+    "data/cologne1/cologne1.rou.xml": "63c4a823dafd0fa43e0dddf79ca34516f3666a1021fa89eaf486b20a3f24375c",
+    "data/cologne1/cologne1.sumocfg": "897598657fd4506a3c46d35c447272e54c311b9c9572326ee00a147ad204ba1a",
+    "data/cologne1/LICENSE": "f594ef1e139be8ef63eebf3e1c1c7ee1536982a3cf50a44b0e5d624d411b11e9"
+  },
+  "code_hashes": {
+    "evaluate.py": "8a3f2abefbe77eb05dfba5587d1be51fe99b0290bba9bad146f1f0fa2815efb2",
+    "evaluation_metrics.py": "a6cc3820dff38e6b16314e34b4ff2fb982aba47087d1c97426be0234f1746642",
+    "ft.py": "a1035e0a47dc679b27ee06dc6d4f75cc34e557f674b66743a52f07cf8c8dcb85",
+    "mp.py": "d7a5651de3ae66a70713c52d1b07af70e96a4b21495c494168f0b9c157bac99c",
+    "q_learning.py": "61eba6b5f8492b920c1b74ac74bbb0b4dc80cfe64e75edad4ce6d6237569851d",
+    "sumo_env.py": "53bbb43d079725fc602622fa099a9ad57090f93985e9a273a2b668140274cc46"
+  },
+  "git_head": "8dcd304aab42bb117edec340ff72611bca06ad9b",
+  "git_status": " D .gitattributes\n M LEARNING_GUIDE.md\n M README.md\n M requirements.txt\n M src/evaluate.py\n M src/evaluation_metrics.py\n M src/q_learning.py\n M src/sumo_env.py\n M tests/test_evaluation.py\n M tests/test_ft.py\n M tests/test_mp.py\n M tests/test_q_learning.py\n M tests/test_sumo_env.py\n M tools/plot_comparison.py\n",
+  "collision_check_junctions": true,
+  "collision_action": "teleport",
+  "time_to_teleport": "-1 (disabled)",
+  "epsilon": 0,
+  "model": "C:\\Users\\dotru\\Documents\\TrafficSignalControl-ML\\experiments\\train_ql_c1_pd_ep100\\cologne1_q_table.json",
+  "model_sha256_before": "11ac45447dd196c74a5d4e5e2ffaeb53c3cb86dd10bf1dcb247a2713a4f9f48d",
+  "model_training": {
+    "alpha": 0.1,
+    "gamma": 0.85,
+    "discount_unit": "decision",
+    "tie_break": "first in actions",
+    "reward": "delta_queue",
+    "seed_schedule": "seed + episode - 1",
+    "episodes_trained": 100,
+    "sumo_seed": 23423,
+    "exploration_seed": 7,
+    "episodes_planned": 100,
+    "epsilon_schedule": {
+      "name": "linear",
+      "start": 1.0,
+      "minimum": 0.05,
+      "decay_episodes": 70
+    }
+  },
+  "encoding": {
+    "scheme": "phase_demand",
+    "levels": 3,
+    "phase_ids": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "incoming_lanes": [
+      "-32038056#3_0",
+      "-32038056#3_1",
+      "23429231#1_0",
+      "23429231#1_1",
+      "27115123#3_0",
+      "27115123#3_1",
+      "28198821#3_0",
+      "28198821#3_1"
+    ],
+    "phase_lanes": {
+      "0": [
+        "28198821#3_0",
+        "28198821#3_1"
+      ],
+      "1": [
+        "-32038056#3_0",
+        "-32038056#3_1"
+      ],
+      "2": [
+        "-32038056#3_0",
+        "-32038056#3_1",
+        "28198821#3_0",
+        "28198821#3_1"
+      ],
+      "3": [
+        "-32038056#3_1",
+        "28198821#3_1"
+      ],
+      "4": [
+        "23429231#1_0",
+        "23429231#1_1"
+      ],
+      "5": [
+        "27115123#3_0",
+        "27115123#3_1"
+      ],
+      "6": [
+        "23429231#1_0",
+        "23429231#1_1",
+        "27115123#3_0",
+        "27115123#3_1"
+      ],
+      "7": [
+        "23429231#1_1",
+        "27115123#3_1"
+      ]
+    }
+  },
+  "requested": 2015
+}

@@ -6,6 +6,8 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -17,65 +19,59 @@ from ft import fixed_time
 from mp import max_pressure
 import q_learning as ql
 from sumo_env import ROOT, SumoEnv
-from evaluation_metrics import SIGNAL_FIELDS, read_metrics, requested_trips, write_signal_sample
+from evaluation_metrics import (
+    SIGNAL_FIELDS, read_metrics, requested_trips, upsert_summary, write_signal_sample,
+)
 
 
 MAPS = ('cologne1', 'ingolstadt1')
 ALGORITHMS = ('FT', 'MP', 'QL')
+DEFAULT_RESULTS_DIR = ROOT / 'results'
+DEFAULT_SUMMARY_PATH = DEFAULT_RESULTS_DIR / 'summary.csv'
+_RUN_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+
+
+def validate_run_name(name):
+    if not isinstance(name, str) or not _RUN_NAME_RE.fullmatch(name):
+        raise ValueError('name must start with alphanumeric and contain only [A-Za-z0-9._-]')
+    return name
 
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def greedy_steps(env, table, encoding, guard_seconds=None, *, initial_q=0.0, starvation_lambda=0.0):
-    """QL tham lam dong bang, co tuy chon rang buoc phuc vu edge dau vao da quan sat."""
-    if guard_seconds is not None and (type(guard_seconds) is not int or guard_seconds <= 0):
-        raise ValueError('guard_seconds must be a positive integer or None')
-    demand = ql.EdgeDemand(env, encoding)
+def greedy_steps(env, table, encoding):
+    """QL tham lam dong bang, khong cap nhat bang Q."""
     state = env.get_state()
-    oldest, age = demand.observe(state, env.conn.simulation.getTime())
     done = False
     while not done:
         encoded = ql.encode_state(state, encoding)
-        greedy = ql.choose_action(table, encoded, env.actions, epsilon=0, initial_q=initial_q)
-        values = ql.get_q_values(table, encoded, env.actions, create=False, initial_q=initial_q)
-        action, guard_edge, guard_age = greedy, None, 0
-        if guard_seconds is not None and oldest is not None and age >= guard_seconds:
-            guard_edge, guard_age = demand.groups[oldest]['edge'], age
-            serving = [a for a in env.actions if any(env.green_states[a][i] == 'G' for i in demand.links[oldest])]
-            action = max(serving, key=lambda a: values[env.actions.index(a)])
-        next_state, base_reward, done, info = env.step(action)
-        demand.record_green(info['samples'])
-        oldest, age = demand.observe(next_state, info['end'])
-        penalty, reward = ql.reward_components(-base_reward, age, starvation_lambda)
+        action = ql.choose_action(table, encoded, env.actions, epsilon=0)
+        values = ql.get_q_values(table, encoded, env.actions, create=False)
+        next_state, reward, done, info = env.step(action)
         yield {**info, 'state': state, 'encoded_state': encoded,
-               'unseen': encoded not in table,
-               'q_values': values, 'greedy_action': greedy,
-               'guard_edge': guard_edge, 'guard_age': guard_age, 'next_incoming': next_state['incoming'],
-               'mean_queue': -base_reward, 'oldest_age_end': age, 'starvation_penalty': penalty, 'reward': reward}
+               'unseen': encoded not in table, 'q_values': values, 'reward': reward}
         state = next_state
 
 
-def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=None,
-                   queue_bins=(0, 4), guard_seconds=None, gui=False):
+def run_evaluation(map_name, algorithm, seed, output=None, model=None, *,
+                   name=None, overwrite=False, summary_csv=None, horizon=None, gui=False):
     """Chay mot luot voi ghi nhan dung chung. horizon chi dung cho kiem thu tich hop ngan."""
     if algorithm not in ALGORITHMS:
         raise ValueError('algorithm must be FT, MP or QL')
     if (algorithm == 'QL') != (model is not None):
         raise ValueError('Supply model exactly when running QL')
-    if guard_seconds is not None and (algorithm != 'QL' or type(guard_seconds) is not int or guard_seconds <= 0):
-        raise ValueError('guard_seconds requires QL and a positive integer')
-    output = Path(output).resolve()
+    name = validate_run_name(algorithm if name is None else name)
+    output = (DEFAULT_RESULTS_DIR / map_name / f'{name}_seed{seed}'
+              if output is None else Path(output)).resolve()
     env = SumoEnv(map_name, output, seed, tripinfo=True, gui=gui)
     table = metadata = before_table = None
     model_before = None
-    reward_spec = None
     if model is not None:
         model = Path(model).resolve()
         model_before = sha256(model)
-        table, metadata = ql.load_q_table(model, env, queue_bins)
-        reward_spec = ql.model_reward(metadata)
+        table, metadata = ql.load_q_table(model, env)
         before_table = copy.deepcopy(table)
     if horizon is not None:
         if type(horizon) is not int or not 0 < horizon <= env.end - env.begin:
@@ -83,16 +79,19 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
         env.end = env.begin + horizon
     requests = requested_trips(env)
     sources_before = ql.source_hashes(env)
+    if overwrite and output.exists():
+        if output in (ROOT.resolve(), DEFAULT_RESULTS_DIR.resolve(), output.parent):
+            raise ValueError(f'Refusing to overwrite protected directory: {output}')
+        shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=False)
     code_hashes = {p.name: sha256(p) for p in sorted((ROOT / 'src').glob('*.py'))}
     totals = dict(green=0, yellow=0, all_red=0)
     unseen = 0
-    max_observed_age = 0
     try:
         env.reset()
         version = env.conn.getVersion()
         run_metadata = dict(
-            map=map_name, algorithm=algorithm, seed=seed, begin=env.begin, end=env.end,
+            map=map_name, name=name, algorithm=algorithm, seed=seed, begin=env.begin, end=env.end,
             step_length=env.conn.simulation.getDeltaT(), sumo_version=version,
             environment=ql.environment_config(env), actions=env.actions,
             tls_id=env.tls_id, incoming_lanes=env.incoming_lanes,
@@ -101,35 +100,27 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
             git_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             git_status=subprocess.check_output(['git', 'status', '--short', '--untracked-files=no'], cwd=ROOT, text=True),
             collision_check_junctions=True, collision_action='teleport',
-            time_to_teleport='SUMO default (300 seconds in 1.28.0)',
+            time_to_teleport='-1 (disabled)',
             epsilon=0 if algorithm == 'QL' else None,
             model=str(model) if model else None, model_sha256_before=model_before,
             model_training=metadata['training'] if metadata else None,
             encoding=metadata['encoding'] if metadata else None,
-            guard_seconds=guard_seconds,
-            policy_variant='QL with observed incoming-edge guard' if guard_seconds else algorithm,
             requested=len(requests),
         )
-        if reward_spec is not None:
-            run_metadata['reward'] = reward_spec
         (output / 'metadata.json').write_text(json.dumps(run_metadata, indent=2), encoding='utf-8')
         if algorithm == 'FT':
             steps = fixed_time(env)
         elif algorithm == 'MP':
             steps = max_pressure(env)
         else:
-            steps = greedy_steps(env, table, metadata['encoding'], guard_seconds,
-                                 initial_q=metadata['training'].get('initial_q', 0.0),
-                                 starvation_lambda=reward_spec['lambda'])
+            steps = greedy_steps(env, table, metadata['encoding'])
         with (output / 'signals.csv').open('x', newline='', encoding='utf-8') as sf, \
                 (output / 'actions.csv').open('x', newline='', encoding='utf-8') as af:
             signals = csv.DictWriter(sf, fieldnames=SIGNAL_FIELDS)
-            reward_fields = ('next_incoming', 'mean_queue', 'oldest_age_end', 'starvation_penalty', 'reward') if model else ()
             actions = csv.DictWriter(af, fieldnames=(
                 'decision', 'start', 'end', 'previous_phase', 'action', 'elapsed',
                 'green', 'yellow', 'all_red', 'queue_seconds',
-                'state', 'pressures', 'encoded_state', 'q_values', 'unseen',
-                'greedy_action', 'guard_edge', 'guard_age') + reward_fields)
+                'state', 'pressures', 'encoded_state', 'q_values', 'unseen', 'reward'))
             signals.writeheader()
             actions.writeheader()
             for decision, info in enumerate(steps):
@@ -141,8 +132,6 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
                 for stage, seconds in info['durations'].items():
                     totals[stage] += seconds
                 unseen += info.get('unseen', False)
-                if model:
-                    max_observed_age = max(max_observed_age, info['oldest_age_end'])
                 for sample in info['samples']:
                     write_signal_sample(signals, decision, info['action'], sample)
                 actions.writerow(dict(
@@ -150,29 +139,30 @@ def run_evaluation(map_name, algorithm, seed, output, model=None, *, horizon=Non
                     **{k: info[k] for k in ('start', 'end', 'previous_phase', 'action', 'elapsed', 'queue_seconds')},
                     **info['durations'],
                     **{k: json.dumps(info.get(k)) for k in
-                       ('state', 'pressures', 'encoded_state', 'q_values', 'unseen',
-                        'greedy_action', 'guard_edge', 'guard_age') + reward_fields}))
+                       ('state', 'pressures', 'encoded_state', 'q_values', 'unseen', 'reward')}))
         assert env.conn.simulation.getTime() == env.end
         assert sum(totals.values()) == env.end - env.begin
-        process = env.conn._process
+        process = getattr(env.conn, '_process', None)
     finally:
         env.close()
-    assert process.poll() == 0
+    assert process is None or process.poll() == 0
     assert ql.source_hashes(env) == sources_before
     model_after = sha256(model) if model else None
     if model:
         assert model_before == model_after and table == before_table
-    result = dict(map=map_name, algorithm=algorithm, seed=seed,
+    result = dict(map=map_name, name=name, algorithm=algorithm, seed=seed,
                   simulation_seconds=env.end - env.begin, begin=env.begin, end=env.end,
                   process_closed=True, total_seconds=totals, control_calls=decision+1,
                   unseen_decisions=unseen, model_sha256_before=model_before,
                   model_sha256_after=model_after,
                   **read_metrics(output, requests, env.begin, env.end))
-    if reward_spec is not None:
-        result.update(reward=reward_spec, max_observed_starvation_s=max_observed_age)
-    (output / 'result.json').write_text(json.dumps(result, indent=2, allow_nan=False), encoding='utf-8')
-    print(f"{map_name} {algorithm} seed={seed}: valid={result['valid_completed']}/{len(requests)} "
-          f"queue={result['average_queue_length']:.2f}, teleports={result['teleports']}", flush=True)
+    result_path = output / 'result.json'
+    result_path.write_text(json.dumps(result, indent=2, allow_nan=False), encoding='utf-8')
+    if summary_csv is not None:
+        upsert_summary(summary_csv, result, result_path, root=ROOT)
+    print(f"{map_name} {name} ({algorithm}) seed={seed}: valid={result['valid_completed']}/{len(requests)} "
+          f"queue={result['average_queue_length']:.2f}, teleports={result['teleports']} -> {result_path}",
+          flush=True)
     return result
 
 
@@ -181,14 +171,16 @@ def main():
     parser.add_argument('--algorithm', choices=ALGORITHMS, required=True)
     parser.add_argument('--map', choices=MAPS, required=True)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--name', help='Ten bien the/cai tien de luu va so sanh (mac dinh theo algorithm)')
     parser.add_argument('--model', type=Path)
-    parser.add_argument('--queue-bins', type=int, nargs='+', default=[0, 4])
-    parser.add_argument('--guard-seconds', type=int, help='Optional observed incoming-edge service constraint')
     parser.add_argument('--gui', action='store_true', help='Mo giao dien sumo-gui de xem truc quan')
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path, default=None,
+                        help='Thu muc luu ket qua (mac dinh: results/<map>/<name>_seed<seed>)')
+    parser.add_argument('--summary', type=Path, default=DEFAULT_SUMMARY_PATH,
+                        help='File CSV tong hop ket qua (mac dinh: results/summary.csv)')
     args = parser.parse_args()
     run_evaluation(args.map, args.algorithm, args.seed, args.output, args.model,
-                   queue_bins=args.queue_bins, guard_seconds=args.guard_seconds, gui=args.gui)
+                   name=args.name, overwrite=True, summary_csv=args.summary, gui=args.gui)
 
 
 if __name__ == '__main__':

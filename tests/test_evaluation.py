@@ -122,7 +122,7 @@ def test_common_runner_short_real_sumo(tmp_path, algorithm):
         model = tmp_path / 'model.json'
         meta = ql.make_metadata(SumoEnv('ingolstadt1'), episodes=1, alpha=0.1, gamma=0.95,
                                 epsilon_start=1.0, epsilon_min=0.05, exploration_seed=7)
-        ql.save_q_table(model, {(0, 0, 0, 0, 0, 0, 0): [-1.0, 0.0, -2.0]}, meta)
+        ql.save_q_table(model, {(-1, 0, 0): [-1.0, 0.0, -2.0]}, meta)
         before = model.read_bytes()
     result = run_evaluation('ingolstadt1', algorithm, 42, tmp_path / algorithm,
                             model, horizon=47)
@@ -142,37 +142,6 @@ def test_common_runner_short_real_sumo(tmp_path, algorithm):
                        model, horizon=47)
 
 
-def test_greedy_steps_with_guard_overrides_overdue_edge():
-    import evaluate
-    import q_learning as ql
-
-    env = SumoEnv('cologne1')
-    enc = ql.build_encoding(env)
-    lane = enc['incoming_groups'][0]['lanes'][0]
-    in_state = [1 if l == lane else 0 for l in env.incoming_lanes]
-    out_state = [0] * len(env.outgoing_lanes)
-    # Pha 0 khong phuc vu group 0; cho Q cua pha 0 cao nhat de kiem tra Guard co doi sang pha phuc vu group 0.
-    non_serving = next(a for a in env.actions if all(env.green_states[a][i] != 'G' for i, l, _, _ in env.links if l in enc['incoming_groups'][0]['lanes']))
-    serving = [a for a in env.actions if any(env.green_states[a][i] == 'G' for i, l, _, _ in env.links if l in enc['incoming_groups'][0]['lanes'])]
-    now = [0]
-    state = {'incoming': tuple(in_state), 'outgoing': tuple(out_state), 'phase': non_serving}
-    fake_env = SimpleNamespace(
-        actions=env.actions, green_states=env.green_states, links=env.links,
-        conn=SimpleNamespace(simulation=SimpleNamespace(getTime=lambda: now[0])),
-        get_state=lambda: state,
-        step=lambda a: (now.__setitem__(0, now[0] + 300) or (state, -1.0, now[0] >= 600, {
-            'start': now[0] - 300, 'end': now[0], 'elapsed': 300, 'previous_phase': non_serving,
-            'action': a, 'durations': {'yellow': 0, 'all_red': 0, 'green': 300},
-            'queue_seconds': 300, 'mean_queue': 1.0,
-            'samples': [{'signal': env.green_states[a]}],
-        })),
-    )
-    table = {ql.encode_state(state, enc): [10.0 if a == non_serving else float(a) for a in env.actions]}
-    steps = list(evaluate.greedy_steps(fake_env, table, enc, guard_seconds=300))
-    assert steps[0]['action'] == non_serving and steps[0]['guard_edge'] is None
-    assert steps[1]['action'] in serving and steps[1]['guard_edge'] == enc['incoming_groups'][0]['edge']
-
-
 def test_tripinfo_output_matches_short_85_second_control(tmp_path):
     from ft import fixed_time
     recorded = []
@@ -185,3 +154,102 @@ def test_tripinfo_output_matches_short_85_second_control(tmp_path):
         finally:
             env.close()
     assert recorded[0] == recorded[1]
+
+
+def _summary_result(map_name, name, algorithm, seed, *, wait=12.5, queue=3.0):
+    return {
+        'map': map_name, 'name': name, 'algorithm': algorithm, 'seed': seed,
+        'simulation_seconds': 3600.0, 'requested': 100, 'valid_completed': 90 if wait is not None else 0,
+        'completion_rate': 0.9 if wait is not None else 0.0,
+        'throughput': 90.0 if wait is not None else 0.0,
+        'average_waiting_time': wait,
+        'average_travel_time': None if wait is None else wait + 20.0,
+        'average_time_loss': None if wait is None else wait + 5.0,
+        'average_queue_length': queue, 'teleports': 0, 'collisions': 0,
+        'unfinished': 10, 'undeparted': 0,
+    }
+
+
+def test_summary_upsert_overwrites_same_key_and_filters(tmp_path):
+    from evaluation_metrics import read_summary, upsert_summary
+
+    summary = tmp_path / 'summary.csv'
+    r1 = _summary_result('cologne1', 'FT', 'FT', 42, wait=15.0, queue=4.0)
+    r1_new = _summary_result('cologne1', 'FT', 'FT', 42, wait=10.0, queue=2.5)
+    r2 = _summary_result('cologne1', 'QL-v2', 'QL', 42, wait=None, queue=8.0)
+    r3 = _summary_result('cologne1', 'FT', 'FT', 7, wait=11.0, queue=3.0)
+    r4 = _summary_result('ingolstadt1', 'FT', 'FT', 42, wait=9.0, queue=2.0)
+
+    upsert_summary(summary, r1, tmp_path / 'r1' / 'result.json', root=tmp_path)
+    upsert_summary(summary, r2, tmp_path / 'r2' / 'result.json', root=tmp_path)
+    upsert_summary(summary, r3, tmp_path / 'r3' / 'result.json', root=tmp_path)
+    upsert_summary(summary, r4, tmp_path / 'r4' / 'result.json', root=tmp_path)
+    upsert_summary(summary, r1_new, tmp_path / 'r1' / 'result.json', root=tmp_path)
+
+    all_rows = read_summary(summary)
+    assert len(all_rows) == 4
+    c1_42 = read_summary(summary, map_name='cologne1', seed=42)
+    assert [row['name'] for row in c1_42] == ['FT', 'QL-v2']
+    assert c1_42[0]['average_waiting_time'] == 10.0
+    assert c1_42[0]['result_path'] == 'r1/result.json'
+    assert c1_42[1]['average_waiting_time'] is None
+    assert [row['name'] for row in read_summary(summary, map_name='cologne1', names=['QL-v2'])] == ['QL-v2']
+
+
+def test_run_evaluation_overwrite_and_summary_update(tmp_path):
+    from evaluate import run_evaluation
+    from evaluation_metrics import read_summary
+
+    summary = tmp_path / 'summary.csv'
+    out_ft = tmp_path / 'ingolstadt1' / 'FT-base_seed42'
+    first = run_evaluation('ingolstadt1', 'FT', 42, out_ft,
+                           name='FT-base', overwrite=True, summary_csv=summary, horizon=47)
+    assert first['name'] == 'FT-base'
+    assert json.loads((out_ft / 'result.json').read_text())['name'] == 'FT-base'
+    assert len(read_summary(summary)) == 1
+
+    # Chay lai cung (map, name, seed) voi overwrite=True: khong loi va khong tao dong trung.
+    second = run_evaluation('ingolstadt1', 'FT', 42, out_ft,
+                            name='FT-base', overwrite=True, summary_csv=summary, horizon=47)
+    assert second['queue_seconds'] == first['queue_seconds']
+    assert len(read_summary(summary)) == 1
+
+    out_mp = tmp_path / 'ingolstadt1' / 'MP-base_seed42'
+    run_evaluation('ingolstadt1', 'MP', 42, out_mp,
+                   name='MP-base', overwrite=True, summary_csv=summary, horizon=47)
+    rows = read_summary(summary, map_name='ingolstadt1', seed=42)
+    assert [row['name'] for row in rows] == ['FT-base', 'MP-base']
+
+    with pytest.raises(ValueError, match='name'):
+        run_evaluation('ingolstadt1', 'FT', 42, tmp_path / 'bad', name='../bad', horizon=47)
+
+
+def test_plot_comparison_reads_summary_and_rejects_mixed_maps(tmp_path):
+    import sys
+    from evaluation_metrics import upsert_summary
+    from sumo_env import ROOT
+
+    tools_dir = str(ROOT / 'tools')
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import plot_comparison as pc
+
+    summary = tmp_path / 'summary.csv'
+    upsert_summary(summary, _summary_result('cologne1', 'FT', 'FT', 42, wait=14.0), tmp_path / 'a.json')
+    upsert_summary(summary, _summary_result('cologne1', 'QL-v2', 'QL', 42, wait=None), tmp_path / 'b.json')
+    upsert_summary(summary, _summary_result('ingolstadt1', 'FT', 'FT', 42, wait=8.0), tmp_path / 'c.json')
+
+    with pytest.raises(ValueError, match='multiple maps'):
+        pc.load_comparison_items(summary_path=summary)
+
+    items = pc.load_comparison_items(summary_path=summary, map_name='cologne1', seed=42)
+    assert [item['name'] for item in items] == ['FT', 'QL-v2']
+    table = pc.format_comparison_table(items)
+    assert 'FT' in table and 'QL-v2' in table and ' - ' in table
+
+    chart = tmp_path / 'compare.png'
+    pc.plot_results(items, chart)
+    assert chart.exists() and chart.read_bytes().startswith(b'\x89PNG')
+    charts = pc.plot_results(items, chart, separate=True)
+    assert len(charts) == 6
+    assert all(p.exists() and p.read_bytes().startswith(b'\x89PNG') for p in charts)

@@ -13,6 +13,24 @@ SIGNAL_FIELDS = (
     'junction_before', 'collisions', 'teleports',
 )
 
+EVAL_SUMMARY_FIELDS = (
+    'map', 'name', 'algorithm', 'seed', 'simulation_seconds', 'requested',
+    'valid_completed', 'completion_rate', 'throughput',
+    'average_waiting_time', 'average_travel_time', 'average_time_loss',
+    'average_queue_length', 'teleports', 'collisions', 'unfinished',
+    'undeparted', 'result_path',
+)
+
+_SUMMARY_INT_FIELDS = (
+    'seed', 'requested', 'valid_completed', 'teleports', 'collisions',
+    'unfinished', 'undeparted',
+)
+_SUMMARY_FLOAT_FIELDS = (
+    'simulation_seconds', 'completion_rate', 'throughput',
+    'average_waiting_time', 'average_travel_time', 'average_time_loss',
+    'average_queue_length',
+)
+
 
 def write_signal_sample(writer, decision, action, sample):
     csv_sample = {key: json.dumps(value) if isinstance(value, (tuple, list)) else value
@@ -162,3 +180,75 @@ def read_metrics(output, request_ids, begin, end):
         # Xe bi loai truoc horizon khong con trong bo dem running cua SUMO.
         assert result['unfinished'] - result['removed_without_arrival'] == vehicles['running']
     return result
+
+
+def upsert_summary(summary_path, result, result_json_path, root=None):
+    """Them hoac ghi de dong ket qua theo khoa (map, name, seed) trong summary CSV."""
+    summary_path = Path(summary_path)
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_result = Path(result_json_path).resolve()
+    if root is not None:
+        resolved_root = Path(root).resolve()
+        if resolved_result.is_relative_to(resolved_root):
+            result_path_str = resolved_result.relative_to(resolved_root).as_posix()
+        else:
+            result_path_str = resolved_result.as_posix()
+    else:
+        result_path_str = resolved_result.as_posix()
+
+    rows = []
+    if summary_path.exists():
+        with summary_path.open(newline='', encoding='utf-8') as file:
+            reader = csv.DictReader(file)
+            if reader.fieldnames != list(EVAL_SUMMARY_FIELDS):
+                raise ValueError(f'Unexpected summary CSV header in {summary_path}')
+            rows = list(reader)
+
+    new_row = {}
+    for field in EVAL_SUMMARY_FIELDS:
+        if field == 'result_path':
+            value = result_path_str
+        elif field == 'name':
+            value = result.get('name', result['algorithm'])
+        else:
+            value = result[field]
+        new_row[field] = '' if value is None else str(value)
+
+    key = (new_row['map'], new_row['name'], new_row['seed'])
+    updated = [row for row in rows if (row['map'], row['name'], row['seed']) != key]
+    updated.append(new_row)
+    updated.sort(key=lambda r: (r['map'], int(r['seed']), r['name']))
+
+    with summary_path.open('w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=EVAL_SUMMARY_FIELDS)
+        writer.writeheader()
+        writer.writerows(updated)
+
+
+def read_summary(summary_path, *, map_name=None, seed=None, names=None):
+    """Doc va loc bang tong hop ket qua tu summary CSV."""
+    summary_path = Path(summary_path)
+    if not summary_path.exists():
+        raise FileNotFoundError(f'Summary file not found: {summary_path}')
+    with summary_path.open(newline='', encoding='utf-8') as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames != list(EVAL_SUMMARY_FIELDS):
+            raise ValueError(f'Unexpected summary CSV header in {summary_path}')
+        raw_rows = list(reader)
+
+    allowed_names = set(names) if names is not None else None
+    items = []
+    for raw in raw_rows:
+        row = dict(raw)
+        for field in _SUMMARY_INT_FIELDS:
+            row[field] = int(row[field])
+        for field in _SUMMARY_FLOAT_FIELDS:
+            row[field] = None if row[field] == '' else float(row[field])
+        if map_name is not None and row['map'] != map_name:
+            continue
+        if seed is not None and row['seed'] != seed:
+            continue
+        if allowed_names is not None and row['name'] not in allowed_names:
+            continue
+        items.append(row)
+    return items

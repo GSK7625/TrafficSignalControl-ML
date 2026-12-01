@@ -109,7 +109,7 @@ def test_loop_ignores_reward_and_repeated_green_has_no_fake_yellow(reward):
 
 
 @pytest.mark.parametrize("seconds,green,last_stage", [(2, 0, "yellow"),
-                                                     (9, 0, "all_red"), (47, 7, "green")])
+                                                     (4, 0, "all_red"), (11, 7, "green")])
 def test_loop_horizon_can_cut_any_stage(seconds, green, last_stage):
     env = clock_env((12,))
     env.end = env.begin + seconds

@@ -239,7 +239,7 @@ def save_q_table(path, q_table, metadata):
         file.write(content + "\n")
 
 
-def load_q_table(path, env):
+def load_q_table(path, env, *, expected_algorithm="Q-Learning"):
     """Tu choi neu khac map, encoding, thoi gian, du lieu dau vao hoac dong sai dinh dang."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     metadata = payload["metadata"]
@@ -254,7 +254,7 @@ def load_q_table(path, env):
         )
     except ValueError as exc:
         raise ValueError("Model encoding does not match the environment") from exc
-    expected = {"algorithm": "Q-Learning", "map": env.map_name,
+    expected = {"algorithm": expected_algorithm, "map": env.map_name,
                 "actions": list(env.actions), "encoding": expected_encoding,
                 "environment": environment_config(env), "source_hashes": source_hashes(env)}
     for key, value in expected.items():
@@ -450,7 +450,7 @@ def main():
     parser.add_argument("--decay-episodes", type=int, default=15)
     parser.add_argument("--reward", choices=REWARD_TYPES, default="queue_wait")
     parser.add_argument("--wait-weight", type=float, default=0.1)
-    parser.add_argument("--state", choices=STATE_SCHEMES, default="phase_demand_wait")
+    parser.add_argument("--state", choices=STATE_SCHEMES, default="phase_demand")
     parser.add_argument("--overdue-seconds", type=float, default=DEFAULT_OVERDUE_SECONDS)
     args = parser.parse_args()
     train(args.map, args.output, args.episodes, seed=args.seed,

@@ -5,7 +5,8 @@ Dự án học Python, SUMO và TraCI qua bài toán điều khiển đèn giao 
 Các thuật toán đối chứng và học tăng cường:
 - **Fixed-Time (`FT`)**: Xoay vòng tuần tự các pha xanh hợp lệ, mỗi pha 30 giây.
 - **Max-Pressure (`MP`)**: Chọn pha có tổng chênh lệch hàng đợi `(vào - ra)` lớn nhất.
-- **Tabular Q-Learning (`QL`)**: Học bảng Q qua tương tác với SUMO.
+- **Tabular Q-Learning (`QL`)**: Học bảng Q Off-policy qua tương tác với SUMO.
+- **Tabular SARSA (`SARSA`)**: Học bảng Q On-policy dùng chung môi trường/state/reward để so sánh với Q-Learning.
 
 ---
 
@@ -56,6 +57,10 @@ Train bằng [src/q_learning.py](src/q_learning.py), sau đó đánh giá bằng
 
 # Đánh giá model vừa train (tự lưu vào results/ingolstadt1/QL_r3_pd_ep100_seed42 và cập nhật results/summary.csv)
 .\.venv\Scripts\python.exe src/evaluate.py --algorithm QL --map ingolstadt1 --seed 42 --name QL_r3_pd_ep100 --model .\experiments\train_ql_i1\ingolstadt1_q_table.json
+
+# Train và đánh giá SARSA (On-policy) với cùng cấu hình để so sánh với Q-Learning
+.\.venv\Scripts\python.exe src/sarsa.py ingolstadt1 --episodes 100 --decay-episodes 80 --reward queue_wait --wait-weight 0.1 --state phase_demand --output .\experiments\train_sarsa_i1
+.\.venv\Scripts\python.exe src/evaluate.py --algorithm SARSA --map ingolstadt1 --seed 42 --name SARSA_r3_pd_ep100 --model .\experiments\train_sarsa_i1\ingolstadt1_q_table.json
 ```
 
 So sánh tất cả các lần đã lưu trong `results/summary.csv` và vẽ 6 biểu đồ phân tích quá trình học:

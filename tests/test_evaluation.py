@@ -255,7 +255,7 @@ def test_plot_comparison_reads_summary_and_rejects_mixed_maps(tmp_path):
     assert all(p.exists() and p.read_bytes().startswith(b'\x89PNG') for p in charts)
 
 
-def test_plot_learning_generates_six_pngs(tmp_path):
+def test_plot_learning_generates_eight_pngs(tmp_path):
     import sys
     from sumo_env import ROOT
 
@@ -278,11 +278,19 @@ def test_plot_learning_generates_six_pngs(tmp_path):
         w.writerow([2, 0.5, 1800, 3600])
 
     q1 = {'rows': [{'state': [0, 0, 1], 'values': [-10.0, -2.0, -5.0]}]}
-    q2 = {'rows': [{'state': [0, 0, 1], 'values': [-4.0, -1.0, -6.0]},
+    q2 = {'metadata': {'training': {'gamma': 0.95}},
+          'rows': [{'state': [0, 0, 1], 'values': [-4.0, -1.0, -6.0]},
                    {'state': [2, 0, 2], 'values': [-3.0, -8.0, -2.0]}]}
     (train_dir / 'episode_001' / 'q_table.json').write_text(json.dumps(q1), encoding='utf-8')
     (train_dir / 'episode_002' / 'q_table.json').write_text(json.dumps(q2), encoding='utf-8')
     (train_dir / 'ingolstadt1_q_table.json').write_text(json.dumps(q2), encoding='utf-8')
+
+    for ep, rew, nxt in (('episode_001', -12.0, -2.0), ('episode_002', -5.0, -1.0)):
+        with (train_dir / ep / 'actions.csv').open('w', newline='', encoding='utf-8') as f:
+            w = csv.writer(f)
+            w.writerow(['action', 'q_before', 'next_max', 'reward', 'done'])
+            w.writerow([0, '[-10.0, -2.0, -5.0]', nxt, rew, 'False'])
+            w.writerow([2, '[-4.0, -1.0, -6.0]', '', rew, 'True'])
 
     (eval_dir / 'metadata.json').write_text(json.dumps({
         'map': 'ingolstadt1', 'actions': [0, 2, 4], 'begin': 0.0, 'end': 94.0
@@ -295,6 +303,6 @@ def test_plot_learning_generates_six_pngs(tmp_path):
         w.writerow([2, 64, 94, 0, '[9, 9, 9]'])  # unseen state fallback check
 
     paths = pl.generate_all_plots(train_dir, eval_dir, out_dir, top_k=5)
-    assert len(paths) == 6
+    assert len(paths) == 8
     assert all(p.exists() and p.read_bytes().startswith(b'\x89PNG') and p.stat().st_size > 1000
                for p in paths)

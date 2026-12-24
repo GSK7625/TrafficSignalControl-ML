@@ -25,7 +25,7 @@ from evaluation_metrics import (
 
 
 MAPS = ('cologne1', 'ingolstadt1')
-ALGORITHMS = ('FT', 'MP', 'QL')
+ALGORITHMS = ('FT', 'MP', 'QL', 'SARSA')
 DEFAULT_RESULTS_DIR = ROOT / 'results'
 DEFAULT_SUMMARY_PATH = DEFAULT_RESULTS_DIR / 'summary.csv'
 _RUN_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
@@ -61,9 +61,9 @@ def run_evaluation(map_name, algorithm, seed, output=None, model=None, *,
                    name=None, overwrite=False, summary_csv=None, horizon=None, gui=False):
     """Chay mot luot voi ghi nhan dung chung. horizon chi dung cho kiem thu tich hop ngan."""
     if algorithm not in ALGORITHMS:
-        raise ValueError('algorithm must be FT, MP or QL')
-    if (algorithm == 'QL') != (model is not None):
-        raise ValueError('Supply model exactly when running QL')
+        raise ValueError('algorithm must be FT, MP, QL or SARSA')
+    if (algorithm in ('QL', 'SARSA')) != (model is not None):
+        raise ValueError('Supply model exactly when running QL or SARSA')
     name = validate_run_name(algorithm if name is None else name)
     output = (DEFAULT_RESULTS_DIR / map_name / f'{name}_seed{seed}'
               if output is None else Path(output)).resolve()
@@ -73,7 +73,9 @@ def run_evaluation(map_name, algorithm, seed, output=None, model=None, *,
     if model is not None:
         model = Path(model).resolve()
         model_before = sha256(model)
-        table, metadata = ql.load_q_table(model, env)
+        table, metadata = ql.load_q_table(
+            model, env, expected_algorithm='SARSA' if algorithm == 'SARSA' else 'Q-Learning'
+        )
         before_table = copy.deepcopy(table)
     if horizon is not None:
         if type(horizon) is not int or not 0 < horizon <= env.end - env.begin:
@@ -103,7 +105,7 @@ def run_evaluation(map_name, algorithm, seed, output=None, model=None, *,
             git_status=subprocess.check_output(['git', 'status', '--short', '--untracked-files=no'], cwd=ROOT, text=True),
             collision_check_junctions=True, collision_action='teleport',
             time_to_teleport='-1 (disabled)',
-            epsilon=0 if algorithm == 'QL' else None,
+            epsilon=0 if algorithm in ('QL', 'SARSA') else None,
             model=str(model) if model else None, model_sha256_before=model_before,
             model_training=metadata['training'] if metadata else None,
             encoding=metadata['encoding'] if metadata else None,

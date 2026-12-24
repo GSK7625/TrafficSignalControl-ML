@@ -1,0 +1,187 @@
+{
+  "map": "ingolstadt1",
+  "name": "SARSA_r3_pd_ep100",
+  "algorithm": "SARSA",
+  "seed": 42,
+  "begin": 57600.0,
+  "end": 61200.0,
+  "step_length": 1.0,
+  "sumo_version": [
+    22,
+    "SUMO 1.28.0"
+  ],
+  "environment": {
+    "begin": 57600.0,
+    "end": 61200.0,
+    "green_seconds": 30,
+    "yellow_seconds": 3,
+    "minimum_all_red_seconds": 1,
+    "runtime_green_states": [
+      [
+        0,
+        "GGrGrGGG"
+      ],
+      [
+        2,
+        "GGGrrrrr"
+      ],
+      [
+        4,
+        "rrrGGGrr"
+      ]
+    ]
+  },
+  "actions": [
+    0,
+    2,
+    4
+  ],
+  "tls_id": "cluster_274083968_cluster_1200364014_1200364088",
+  "incoming_lanes": [
+    "104010354_1",
+    "104010354_2",
+    "164051413_1",
+    "164051413_2",
+    "201963537#1_1",
+    "201963537#1_2",
+    "201963537#1_3"
+  ],
+  "outgoing_lanes": [
+    "-164051413_1",
+    "104010475#0_1",
+    "104010475#0_2",
+    "124812857#0_1",
+    "124812857#0_2",
+    "124812857#0_3"
+  ],
+  "controlled_links": [
+    [
+      5,
+      "104010354_1",
+      "-164051413_1",
+      ":cluster_274083968_cluster_1200364014_1200364088_5_0"
+    ],
+    [
+      6,
+      "104010354_1",
+      "124812857#0_2",
+      ":cluster_274083968_cluster_1200364014_1200364088_6_0"
+    ],
+    [
+      7,
+      "104010354_2",
+      "124812857#0_3",
+      ":cluster_274083968_cluster_1200364014_1200364088_6_1"
+    ],
+    [
+      3,
+      "164051413_1",
+      "124812857#0_1",
+      ":cluster_274083968_cluster_1200364014_1200364088_3_0"
+    ],
+    [
+      4,
+      "164051413_2",
+      "104010475#0_2",
+      ":cluster_274083968_cluster_1200364014_1200364088_4_0"
+    ],
+    [
+      0,
+      "201963537#1_1",
+      "104010475#0_1",
+      ":cluster_274083968_cluster_1200364014_1200364088_0_0"
+    ],
+    [
+      1,
+      "201963537#1_2",
+      "104010475#0_2",
+      ":cluster_274083968_cluster_1200364014_1200364088_0_1"
+    ],
+    [
+      2,
+      "201963537#1_3",
+      "-164051413_1",
+      ":cluster_274083968_cluster_1200364014_1200364088_2_0"
+    ]
+  ],
+  "source_hashes": {
+    "data/ingolstadt1/ingolstadt1.net.xml": "5d474be4c1cae6c9d7fb407e6ef9d4bc0ccf1b4d5280b8761c0538f4f2a312f3",
+    "data/ingolstadt1/ingolstadt1.rou.xml": "682e73f3df639e5117c46d91f812f3a007d227bcb3d8c74a8d9cef231c0ebad0",
+    "data/ingolstadt1/ingolstadt1.sumocfg": "226dd08dba609e825c94ffa238b74f2f98368dde4b6ca94c225d4f17eb13b730",
+    "data/ingolstadt1/LICENSE": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+  },
+  "code_hashes": {
+    "evaluate.py": "944d4d45dd5c452891859b9a3a2b12ad9933cdb8175e304294855b1693738e2d",
+    "evaluation_metrics.py": "a6cc3820dff38e6b16314e34b4ff2fb982aba47087d1c97426be0234f1746642",
+    "ft.py": "a1035e0a47dc679b27ee06dc6d4f75cc34e557f674b66743a52f07cf8c8dcb85",
+    "mp.py": "d7a5651de3ae66a70713c52d1b07af70e96a4b21495c494168f0b9c157bac99c",
+    "q_learning.py": "797475b23a82453315431af6190a1f7c5e9180ef005d285da258e9e6f7407989",
+    "sarsa.py": "67494d3a1f017098eb1ef1e2edc46674bbec8965ac3de6a6f475b3a6e7cbf03a",
+    "sumo_env.py": "959ac407b17f567108f808729e7c45d0b16ca28fb610b9088b286dd448c3ea24"
+  },
+  "git_head": "2a7be10e8d601cff9dac867a620042256c4c6078",
+  "git_status": " M LEARNING_GUIDE.md\n M REPORT.md\n M src/evaluate.py\n M src/q_learning.py\n M tests/test_evaluation.py\n M tools/plot_learning.py\n",
+  "collision_check_junctions": true,
+  "collision_action": "teleport",
+  "time_to_teleport": "-1 (disabled)",
+  "epsilon": 0,
+  "model": "C:\\Users\\dotru\\Documents\\TrafficSignalControl-ML\\experiments\\stage4_sarsa\\train_ingolstadt1_sarsa_ep100\\ingolstadt1_q_table.json",
+  "model_sha256_before": "ae0f1734575206aeedd82a608a42b87d3a8b6dd98a6fcf3746fc12c358b85fba",
+  "model_training": {
+    "alpha": 0.1,
+    "gamma": 0.95,
+    "discount_unit": "decision",
+    "tie_break": "first in actions",
+    "reward": "queue_wait",
+    "wait_weight": 0.1,
+    "seed_schedule": "seed + episode - 1",
+    "episodes_trained": 100,
+    "sumo_seed": 23423,
+    "exploration_seed": 7,
+    "episodes_planned": 100,
+    "epsilon_schedule": {
+      "name": "linear",
+      "start": 1.0,
+      "minimum": 0.05,
+      "decay_episodes": 80
+    }
+  },
+  "encoding": {
+    "scheme": "phase_demand",
+    "levels": 3,
+    "phase_ids": [
+      0,
+      2,
+      4
+    ],
+    "incoming_lanes": [
+      "104010354_1",
+      "104010354_2",
+      "164051413_1",
+      "164051413_2",
+      "201963537#1_1",
+      "201963537#1_2",
+      "201963537#1_3"
+    ],
+    "phase_lanes": {
+      "0": [
+        "104010354_1",
+        "104010354_2",
+        "164051413_1",
+        "201963537#1_1",
+        "201963537#1_2"
+      ],
+      "2": [
+        "201963537#1_1",
+        "201963537#1_2",
+        "201963537#1_3"
+      ],
+      "4": [
+        "104010354_1",
+        "164051413_1",
+        "164051413_2"
+      ]
+    }
+  },
+  "requested": 1716
+}

@@ -1,4 +1,4 @@
-"""Ve 6 bieu do phan tich qua trinh hoc Q-Learning tu thu muc train va eval."""
+"""Ve 8 bieu do phan tich qua trinh hoc va hoi tu Q-Learning tu thu muc train va eval."""
 
 import argparse
 import collections
@@ -37,7 +37,8 @@ def _load_eval_context(train_dir, eval_dir):
     q_path = train_dir / f"{map_name}_q_table.json"
     q_payload = json.loads(q_path.read_text(encoding="utf-8"))
     q_table = {tuple(row["state"]): [float(v) for v in row["values"]] for row in q_payload["rows"]}
-    return map_name, actions, action_rows, q_table, meta
+    gamma = float(q_payload.get("metadata", {}).get("training", {}).get("gamma", 0.95))
+    return map_name, actions, action_rows, q_table, gamma, meta
 
 
 def _compute_max_no_green(action_rows, actions, begin, end):
@@ -202,12 +203,84 @@ def plot_max_no_green(action_rows, actions, begin, end, map_name, out_path):
     plt.close(fig)
 
 
+def plot_td_error(train_dir, actions, gamma, map_name, out_path):
+    """Ve sai so |TD error| trung binh moi episode tu episode_XXX/actions.csv."""
+    train_dir = Path(train_dir)
+    ep_dirs = sorted(p for p in train_dir.iterdir() if p.is_dir() and p.name.startswith("episode_"))
+    episodes, mean_abs_td = [], []
+    for ep_dir in ep_dirs:
+        a_file = ep_dir / "actions.csv"
+        if not a_file.exists():
+            continue
+        with a_file.open(newline="", encoding="utf-8") as file:
+            rows = list(csv.DictReader(file))
+        if not rows:
+            continue
+        errors = []
+        for r in rows:
+            col = actions.index(int(r["action"]))
+            q_old = float(json.loads(r["q_before"])[col])
+            reward = float(r["reward"])
+            next_val = r.get("next_q") if "next_q" in r else r.get("next_max")
+            if r["done"] == "True" or next_val in (None, "", "None", "null"):
+                target = reward
+            else:
+                target = reward + gamma * float(next_val)
+            errors.append(abs(target - q_old))
+        episodes.append(int(ep_dir.name.split("_", 1)[1]))
+        mean_abs_td.append(sum(errors) / len(errors))
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(episodes, mean_abs_td, color="tab:purple", linewidth=1.6, marker="o", markersize=2.5)
+    ax.set_title(f"Mean Absolute TD Error theo Episode — {map_name}", fontweight="bold")
+    ax.set_xlabel("Episode")
+    ax.set_ylabel("Mean |TD error|")
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+def plot_policy_change_rate(train_dir, map_name, out_path):
+    """Ve ty le state doi hanh dong tham lam giua episode k-1 va k."""
+    train_dir = Path(train_dir)
+    ep_dirs = sorted(p for p in train_dir.iterdir() if p.is_dir() and p.name.startswith("episode_"))
+    prev_policy = None
+    episodes, change_rates = [], []
+    for ep_dir in ep_dirs:
+        q_file = ep_dir / "q_table.json"
+        if not q_file.exists():
+            continue
+        payload = json.loads(q_file.read_text(encoding="utf-8"))
+        cur_policy = {
+            tuple(r["state"]): r["values"].index(max(r["values"]))
+            for r in payload["rows"]
+        }
+        ep_num = int(ep_dir.name.split("_", 1)[1])
+        if prev_policy is not None:
+            common = set(prev_policy) & set(cur_policy)
+            rate = (100.0 * sum(prev_policy[s] != cur_policy[s] for s in common) / len(common)
+                    if common else 0.0)
+            episodes.append(ep_num)
+            change_rates.append(rate)
+        prev_policy = cur_policy
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(episodes, change_rates, color="tab:brown", linewidth=1.6, marker="o", markersize=2.5)
+    ax.set_title(f"Policy Change Rate theo Episode — {map_name}", fontweight="bold")
+    ax.set_xlabel("Episode")
+    ax.set_ylabel("State doi action tham lam (%)")
+    ax.set_ylim(-2, 102)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
 def generate_all_plots(train_dir, eval_dir, output_dir, *, top_k=12):
-    """Sinh tron bo 6 bieu do PNG phan tich qua trinh hoc Q-Learning."""
+    """Sinh tron bo 8 bieu do PNG phan tich qua trinh hoc va hoi tu Q-Learning."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = _load_training_rows(train_dir)
-    map_name, actions, action_rows, q_table, meta = _load_eval_context(train_dir, eval_dir)
+    map_name, actions, action_rows, q_table, gamma, meta = _load_eval_context(train_dir, eval_dir)
 
     paths = [
         out_dir / "01_avg_queue_by_episode.png",
@@ -216,6 +289,8 @@ def generate_all_plots(train_dir, eval_dir, output_dir, *, top_k=12):
         out_dir / "04_action_distribution.png",
         out_dir / "05_qtable_heatmap.png",
         out_dir / "06_max_no_green.png",
+        out_dir / "07_td_error_by_episode.png",
+        out_dir / "08_policy_change_rate.png",
     ]
     plot_avg_queue(rows, map_name, paths[0])
     plot_epsilon(rows, map_name, paths[1])
@@ -223,6 +298,8 @@ def generate_all_plots(train_dir, eval_dir, output_dir, *, top_k=12):
     plot_action_distribution(action_rows, actions, map_name, paths[3])
     plot_qtable_heatmap(action_rows, q_table, actions, map_name, paths[4], top_k=top_k)
     plot_max_no_green(action_rows, actions, meta["begin"], meta["end"], map_name, paths[5])
+    plot_td_error(train_dir, actions, gamma, map_name, paths[6])
+    plot_policy_change_rate(train_dir, map_name, paths[7])
     return paths
 
 

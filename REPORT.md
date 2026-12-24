@@ -3,11 +3,11 @@
 **Tên đề tài:** *Ứng dụng thuật toán Q-Learning trong điều khiển tín hiệu đèn giao thông thích ứng trên môi trường mô phỏng SUMO.*
 
 - **Công nghệ:** Python, SUMO + TraCI (`libsumo` khi chạy không GUI, `traci` khi chạy `--gui`), Matplotlib.
-- **Thuật toán chính:** Tabular Q-Learning (`QL`).
+- **Thuật toán chính:** Tabular Q-Learning (`QL`, Off-policy) và mở rộng Tabular SARSA (`SARSA`, On-policy).
 - **Thuật toán đối chứng:** Fixed-Time (`FT`), Max-Pressure (`MP`).
 - **Bản đồ:** `ingolstadt1` (3 pha xanh: `0, 2, 4`; 1.716 xe) và `cologne1` (8 pha xanh: `0..7`; 2.015 xe).
 - **Thời gian mô phỏng:** 3.600 giây/lượt (an toàn pha: chỉ dùng pha xanh bảo vệ `G`, vàng 3s, đỏ tối thiểu 1s và chờ giải tỏa nút tại [SumoEnv._junction_vehicles](src/sumo_env.py#L219)).
-- **Kiểm thử tự động:** `pytest` đạt **93/93 test pass**.
+- **Kiểm thử tự động:** `pytest` đạt **96/96 test pass**.
 
 ---
 
@@ -59,7 +59,7 @@
 | `cologne1` | `r3_pd` (30 ep) | 30,3% | 611 | 7,0 | 29,5 | 11,3 | 150,26 | 1.179 | 3.600 |
 | `cologne1` | **`r3_pd_ep100`** | **90,1%** | **1.815** | **114,8** | **152,8** | **130,2** | **51,12** | **87** | **3.140** |
 
-*(Tất cả lượt trên đều có `teleports = 0`, `collisions = 0`.)*
+*(Tất cả lượt trên đều có `teleports = 0`, `collisions = 0`. Lưu ý: giữa bản `30 ep` và `100 ep`, lịch `decay_episodes` cũng tăng từ `25 → 80`, nên mức cải thiện phản ánh cả số episode lẫn thời gian khám phá dài hơn.)*
 
 **Bài học RL rút ra:**
 1. **Reward Design & Starvation:** Thêm phạt $-\lambda W_{\max}$ (`queue_wait`) giúp `ingolstadt1` giảm thời gian bỏ đói từ **3.566s → 298s**, `undeparted` từ **532 → 8 xe**, và đạt `queue = 4,91` (thấp hơn FT `6,67`).
@@ -69,9 +69,9 @@
 
 ---
 
-## 3. Giai đoạn 2 — Trực quan hóa quá trình học
+## 3. Giai đoạn 2 — Trực quan hóa quá trình học và hội tụ
 
-Sinh bằng [tools/plot_learning.py](tools/plot_learning.py) từ dữ liệu `training.csv`, `episode_XXX/q_table.json` và `actions.csv`:
+Sinh bằng [tools/plot_learning.py](tools/plot_learning.py) từ dữ liệu `training.csv`, `episode_XXX/q_table.json` và `episode_XXX/actions.csv`:
 
 | Biểu đồ | `ingolstadt1` (`r3_pd_ep100`) | `cologne1` (`r3_pd_ep100`) |
 |---|---|---|
@@ -81,6 +81,12 @@ Sinh bằng [tools/plot_learning.py](tools/plot_learning.py) từ dữ liệu `t
 | 4. Action Distribution (Eval) | [PNG](experiments/stage2/ingolstadt1_r3_pd_ep100/04_action_distribution.png) | [PNG](experiments/stage2/cologne1_r3_pd_ep100/04_action_distribution.png) |
 | 5. **Q-table Heatmap (Top 12)** | [PNG](experiments/stage2/ingolstadt1_r3_pd_ep100/05_qtable_heatmap.png) | [PNG](experiments/stage2/cologne1_r3_pd_ep100/05_qtable_heatmap.png) |
 | 6. Maximum No-Green Time | [PNG](experiments/stage2/ingolstadt1_r3_pd_ep100/06_max_no_green.png) | [PNG](experiments/stage2/cologne1_r3_pd_ep100/06_max_no_green.png) |
+| 7. **Mean Absolute TD Error** | [PNG](experiments/stage2/ingolstadt1_r3_pd_ep100/07_td_error_by_episode.png) | [PNG](experiments/stage2/cologne1_r3_pd_ep100/07_td_error_by_episode.png) |
+| 8. **Policy Change Rate** | [PNG](experiments/stage2/ingolstadt1_r3_pd_ep100/08_policy_change_rate.png) | [PNG](experiments/stage2/cologne1_r3_pd_ep100/08_policy_change_rate.png) |
+
+**Đánh giá hội tụ thực tế (ep 1–10 so với ep 81–100):**
+- **`ingolstadt1`:** Mean `|TD error|` giảm từ `18,83` → `13,23` (ep 100: `10,75`), nhưng **Policy Change Rate** vẫn ở mức **`25,0%`** trong 20 episode cuối (chỉ 1/20 lượt đổi không có state nào đổi action).
+- **`cologne1`:** Mean `|TD error|` dao động cao (`82,93` → `93,23`, ep 100: `85,60`) và **Policy Change Rate** ở mức **`28,45%`** (0/20 lượt đứng yên). Điều này chứng minh **chưa đủ bằng chứng hội tụ hoàn toàn ở 100 episode** — giải thích vì sao `ep=50` trên `cologne1` vẫn có thể cao hơn `ep=100`.
 
 **Cách đọc Q-table Heatmap khi thuyết trình:** Mỗi hàng là một trạng thái `(top1_phase, current_phase, current_phase_level)` kèm số lần ghé thăm `(n=...)`; mỗi cột là một pha xanh. Ô có giá trị cao nhất được in đậm và gắn dấu `*` — chính là pha mà agent tham lam (`epsilon=0`) sẽ chọn khi gặp trạng thái đó.
 
@@ -120,25 +126,52 @@ Biểu đồ tổng hợp 4 trục tham số: [stage3_hyperparams_ingolstadt1.pn
 | `27` | 36,5% | 627 | 1,4 | 15,94 | 1.031 | 3.600 |
 | **TB ± SD** | **75,08 ± 33,52%** | — | **21,12 ± 17,20** | **8,46 ± 6,48** | — | **1.492 ± 1.831** |
 
-**Kết luận về độ ổn định:**
-- **SUMO seed** tạo biến thiên thật ở cả hai bản đồ nhưng ở mức nhỏ (trên `ingolstadt1`, QL đạt `97,05 ± 1,58%`). Ngoài ra, trên `cologne1` cùng model và `seed=42` vẫn có dao động nhẹ nội tại của SUMO (`1.815` vs `1.823` xe).
-- **Exploration seed** tạo biến thiên **rất lớn** (`36,5% – 97,4%`, SD `33,52%`) — khẳng định kết quả tốt phụ thuộc mạnh vào quỹ đạo khám phá khi học, chứ không thể kết luận chỉ từ 1 lần train duy nhất.
+**Kết luận về độ ổn định & chẩn đoán nguyên nhân:**
+- **Phân tích nguyên nhân `exp_seed=27` thất bại (`36,5%`):**
+  - `exp_seed=7` và `exp_seed=17` đều phủ **45/45** cặp `(state, action)` và tại trạng thái `(0, 2, 0)` (pha 0 đông nhất, pha 2 đang rỗng) đều học đúng việc chuyển sang pha 0 (`Q = [-199.1, -210.1, -210.7]` ở seed 7).
+  - Ngược lại, `exp_seed=27` chỉ phủ **45/48** cặp và tại `(0, 2, 0)` học sai thành `Q = [-197.5, -186.2, -203.5]` (**pha 2 thắng pha 0**). Khi chạy greedy, agent tự khóa vào vòng lặp giữ pha 2 **117 lần liên tiếp** (`eval_dist={2: 118, 4: 2}`), bỏ đói hoàn toàn pha 0 và pha 4 (`undeparted = 1.031` xe).
+- **Kiểm chứng tái lập `cologne1` (`1.815` vs `1.823` xe):** Hai lần chạy độc lập dùng **cùng file `cologne1_q_table.json` (cùng SHA-256), cùng `seed=42`, cùng `SUMO 1.28.0`** vẫn cho `[(1823, 51.434), (1815, 51.122)]`; điểm tách đầu tiên xảy ra ở quyết định thứ 36 (`t=26408.0`, pha 4). Đây là biến thiên nội tại có thật của mô phỏng SUMO trên `cologne1`.
+- **Tổng kết:** `SUMO seed` tạo biến thiên nhỏ (`ingolstadt1` QL: `97,05 ± 1,58%`), còn `exploration_seed` tạo biến thiên rất lớn (`36,5% – 97,4%`, SD `33,52%`) do quỹ đạo khám phá quyết định thứ tự cập nhật bảng Q âm.
 
 ---
 
-## 5. Hạn chế và hướng phát triển
+## 5. So sánh On-policy (SARSA) và Off-policy (Q-Learning)
 
-- **Hạn chế của Tabular Q-Learning:** Dễ nhạy với `exploration_seed`, mất thông tin chi tiết khi rời rạc hóa state (`phase_demand`), và khó mở rộng khi số pha/làn tăng (**Curse of Dimensionality**).
+Cài đặt tại [src/sarsa.py](src/sarsa.py) — dùng chung môi trường, state `phase_demand`, reward `queue_wait` ($\lambda = 0.1$), `100` episode, `decay=80`, `seed=23423`, `exploration_seed=7` và đánh giá công bằng qua [src/evaluate.py](src/evaluate.py) (`seed=42`, `teleports=0`, `collisions=0`).
+
+- **Q-Learning (Off-policy):** $Q(s,a) \leftarrow Q(s,a) + \alpha\big[r + \gamma \max_{a'} Q(s',a') - Q(s,a)\big]$
+- **SARSA (On-policy):** $Q(s,a) \leftarrow Q(s,a) + \alpha\big[r + \gamma Q(s',a') - Q(s,a)\big]$ (với $a'$ được chọn thực tế theo chính sách $\epsilon$-greedy)
+
+| Bản đồ | Thuật toán | Compl% | Valid | Wait (s) | Queue | Undep | Max No-Green (s) | Phân bố pha |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `ingolstadt1` | **FT** | 99,1% | 1.701 | 21,72 | 6,67 | 1 | 69 | Đều |
+| `ingolstadt1` | **MP** | 99,1% | 1.701 | 24,38 | 4,64 | 1 | 238 | — |
+| `ingolstadt1` | `QL_r3_pd_ep100` | 97,4% | 1.672 | 32,93 | **4,91** | 8 | 298 | `{0:51, 2:32, 4:24}` |
+| `ingolstadt1` | **`SARSA_r3_pd_ep100`** | **98,4%** | **1.688** | **30,33** | 5,10 | 8 | **272** | `{0:45, 2:36, 4:25}` |
+| `cologne1` | **FT** | 96,9% | 1.952 | 112,32 | 58,15 | 8 | 239 | Đều |
+| `cologne1` | **MP** | 98,4% | 1.983 | 38,36 | 19,50 | 5 | 2.281 | — |
+| `cologne1` | **`QL_r3_pd_ep100`** | **90,5%** | **1.823** | 117,02 | 51,43 | **81** | **3.140** | Phủ 8/8 pha |
+| `cologne1` | `SARSA_r3_pd_ep100` | 78,7% | 1.586 | **105,72** | **49,26** | 370 | 3.600 | Bỏ quên pha 0 |
+
+**Nhận xét ngắn:** Trên bản đồ nhỏ 3 pha (`ingolstadt1`), SARSA nhỉnh hơn Q-Learning về `completion` (`98,4%` vs `97,4%`), `wait` (`30,33s` vs `32,93s`) và `Max No-Green` (`272s` vs `298s`). Trên bản đồ 8 pha (`cologne1`), Q-Learning (Off-policy) học lạc quan theo `max Q(s', a')` nên phủ đủ cả 8/8 pha và đạt `90,5%`, trong khi SARSA bỏ quên pha 0 (`78,7%`, dù hàng đợi trung bình thấp hơn chút: `49,26` vs `51,43`). Kết quả này hiện mới chạy với 1 cặp seed (`exp_seed=7`, `eval seed=42`).
+
+Biểu đồ học SARSA (8 ảnh/bản đồ): `experiments/stage4_sarsa/plots_ingolstadt1/` và `experiments/stage4_sarsa/plots_cologne1/`.
+
+---
+
+## 6. Hạn chế và hướng phát triển
+
+- **Hạn chế của Tabular Q-Learning & SARSA:** Dễ nhạy với `exploration_seed`, mất thông tin chi tiết khi rời rạc hóa state (`phase_demand`), và khó mở rộng khi số pha/làn tăng (**Curse of Dimensionality**).
 - **Hướng mở rộng:**
-  1. **SARSA (On-policy):** Đổi công thức cập nhật từ `max Q(s', a')` sang `Q(s', a')` (hành động thực tế chọn ở bước sau) để so sánh trực tiếp Off-policy vs On-policy.
-  2. **DQN:** Thay bảng Q bằng mạng nơ-ron để nhận vector hàng đợi & thời gian chờ liên tục mà không bị bùng nổ không gian trạng thái.
-  3. **Đa nút giao (`cologne3`):** Nghiên cứu phối hợp nhiều nút giao (Multi-Agent RL).
+  1. **DQN:** Thay bảng Q bằng mạng nơ-ron để nhận vector hàng đợi & thời gian chờ liên tục mà không bị bùng nổ không gian trạng thái.
+  2. **Đa nút giao (`cologne3`):** Nghiên cứu phối hợp nhiều nút giao (Multi-Agent RL).
 
 ---
 
-## 6. Dữ liệu thô liên quan
+## 7. Dữ liệu thô liên quan
 
-- Kết quả đánh giá chính thức: `results/summary.csv` và `results/<map>/QL_r3_pd_ep100_seed42/`.
+- Kết quả đánh giá chính thức: `results/summary.csv`, `results/<map>/QL_r3_pd_ep100_seed42/`, `results/<map>/SARSA_r3_pd_ep100_seed42/`.
 - Thực nghiệm Giai đoạn 1: `experiments/stage1/`.
 - Biểu đồ Giai đoạn 2: `experiments/stage2/`.
 - Thực nghiệm & CSV Giai đoạn 3: `experiments/stage3/` ([hyperparam_summary.csv](experiments/stage3/hyperparam_summary.csv), [sumo_seeds_summary.csv](experiments/stage3/sumo_seeds_summary.csv), [exploration_seeds_summary.csv](experiments/stage3/exploration_seeds_summary.csv)).
+- Thực nghiệm & biểu đồ SARSA: `experiments/stage4_sarsa/`.

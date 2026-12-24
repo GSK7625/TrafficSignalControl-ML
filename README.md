@@ -49,24 +49,29 @@ Mặc định khi chạy qua CLI:
 Train bằng [src/q_learning.py](src/q_learning.py), sau đó đánh giá bằng [src/evaluate.py](src/evaluate.py) (nên đặt `--name` theo biến thể/cải tiến nếu có nhiều model):
 
 ```powershell
-# Train Q-Learning (15 episode, seed mặc định 23423, exploration_seed 7)
-.\.venv\Scripts\python.exe src/q_learning.py cologne1 --episodes 15 --output .\experiments\train_ql
+# Train Q-Learning đã chốt (Reward 3 queue_wait, state phase_demand, 100 episode)
+.\.venv\Scripts\python.exe src/q_learning.py ingolstadt1 --episodes 100 --decay-episodes 80 --reward queue_wait --wait-weight 0.1 --state phase_demand --output .\experiments\train_ql_i1
 
-# Đánh giá model vừa train (tự lưu vào results/cologne1/QL-orig_seed42 và cập nhật results/summary.csv)
-.\.venv\Scripts\python.exe src/evaluate.py --algorithm QL --map cologne1 --seed 42 --name QL-orig --model .\experiments\train_ql\cologne1_q_table.json
+# Tùy chọn khác: --reward {delta_queue,mean_queue,queue_wait} --state {phase_demand,phase_demand_wait}
+
+# Đánh giá model vừa train (tự lưu vào results/ingolstadt1/QL_r3_pd_ep100_seed42 và cập nhật results/summary.csv)
+.\.venv\Scripts\python.exe src/evaluate.py --algorithm QL --map ingolstadt1 --seed 42 --name QL_r3_pd_ep100 --model .\experiments\train_ql_i1\ingolstadt1_q_table.json
 ```
 
-So sánh tất cả các lần đã lưu trong `results/summary.csv` (in bảng ra terminal và vẽ biểu đồ nếu truyền `--output`):
+So sánh tất cả các lần đã lưu trong `results/summary.csv` và vẽ 6 biểu đồ phân tích quá trình học:
 
 ```powershell
-# Vẽ đường cong học từ training.csv
-.\.venv\Scripts\python.exe tools/plot_comparison.py train .\experiments\train_ql\training.csv --output .\experiments\train_curve.png
+# Vẽ 6 biểu đồ quá trình học (Queue, Epsilon, Q-value, Action Distribution, Q-table Heatmap, Max No-Green)
+.\.venv\Scripts\python.exe tools/plot_learning.py --train-dir .\experiments\train_ql_i1 --eval-dir .\results\ingolstadt1\QL_r3_pd_ep100_seed42 --output-dir .\experiments\plots_ql_i1
+
+# Vẽ đường cong học nhanh từ training.csv
+.\.venv\Scripts\python.exe tools/plot_comparison.py train .\experiments\train_ql_i1\training.csv --output .\experiments\train_curve.png
 
 # So sánh mọi thuật toán/biến thể đã lưu trên cologne1 (seed 42)
 .\.venv\Scripts\python.exe tools/plot_comparison.py compare --map cologne1 --seed 42 --output .\results\cologne1_compare_seed42.png
 
 # Hoặc chỉ in bảng và lọc một số tên cụ thể
-.\.venv\Scripts\python.exe tools/plot_comparison.py compare --map cologne1 --seed 42 --names FT MP QL-orig
+.\.venv\Scripts\python.exe tools/plot_comparison.py compare --map cologne1 --seed 42 --names FT MP QL_r3_pd_ep100
 ```
 
 ---
@@ -81,4 +86,4 @@ So sánh tất cả các lần đã lưu trong `results/summary.csv` (in bảng 
 | `teleports`, `collisions` | Số lần SUMO kích hoạt teleport / va chạm ghi nhận qua TraCI và `statistics.xml`. |
 | `unfinished`, `undeparted` | Số xe đã vào mạng nhưng chưa đến đích, và số xe chưa kịp xuất phát. |
 
-Xem tiếp [LEARNING_GUIDE.md](LEARNING_GUIDE.md) để đọc code theo luồng thuyết trình. Toàn bộ lịch sử và dữ liệu thô Stage 1–8 cũ vẫn được giữ tại Git tag `archive/full-history`.
+Xem tiếp [LEARNING_GUIDE.md](LEARNING_GUIDE.md) để đọc code theo luồng thuyết trình và [REPORT.md](REPORT.md) để xem báo cáo thực nghiệm Giai đoạn 1–3. Toàn bộ lịch sử và dữ liệu thô Stage 1–8 cũ vẫn được giữ tại Git tag `archive/full-history`.

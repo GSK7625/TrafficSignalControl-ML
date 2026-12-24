@@ -16,24 +16,19 @@ from sumo_env import SumoEnv
 def test_encoding_real_edges_unique_lanes_and_bins(name):
     env = SumoEnv(name)
     encoding = ql.build_encoding(env)
-    assert encoding["scheme"] == "phase_demand_weighted"
+    assert encoding["scheme"] == "phase_demand"
     assert encoding["levels"] == 3
     lanes = encoding["incoming_lanes"]
     assert lanes == list(env.incoming_lanes)
     assert len(lanes) == len(set(lanes))
-    assert set(encoding["phase_lane_weights"]) == {str(a) for a in env.actions}
-    for weights in encoding["phase_lane_weights"].values():
-        assert set(weights) <= set(lanes)
-        assert all(0 < num <= den for num, den in weights.values())
+    assert set(encoding["phase_lanes"]) == {str(a) for a in env.actions}
+    for p_lanes in encoding["phase_lanes"].values():
+        assert len(p_lanes) == len(set(p_lanes)) and set(p_lanes) <= set(lanes)
 
     zero_state = {"incoming": [0] * len(lanes), "phase": env.actions[-1]}
     assert ql.encode_state(zero_state, encoding) == (-1, env.actions[-1], 0)
 
     if name == "cologne1":
-        # Lan dung chung 27115123#3_1 cho pha 5 (3/3) vuot pha 6 (1/3) va 7 (2/3).
-        shared_state = {"incoming": [0] * len(lanes), "phase": 6}
-        shared_state["incoming"][lanes.index("27115123#3_1")] = 10
-        assert ql.encode_state(shared_state, encoding) == (5, 6, 1)
         phase0, lane0 = 0, "28198821#3_0"
         phase_other, lane_other = 4, "23429231#1_0"
     else:
@@ -54,8 +49,8 @@ def test_encoding_sums_before_binning_and_respects_input_lane_order():
     encoding = ql.build_encoding(env)
     lanes = encoding["incoming_lanes"]
     p0, p_other = 0, 4
-    p0_lanes = sorted(encoding["phase_lane_weights"][str(p0)])
-    p_other_lane = sorted(encoding["phase_lane_weights"][str(p_other)])[0]
+    p0_lanes = encoding["phase_lanes"][str(p0)]
+    p_other_lane = encoding["phase_lanes"][str(p_other)][0]
     assert len(p0_lanes) == 2
     queues = [0] * len(lanes)
     queues[lanes.index(p_other_lane)] = 10
@@ -72,6 +67,22 @@ def test_encoding_sums_before_binning_and_respects_input_lane_order():
 def test_delta_queue_reward():
     assert ql.delta_queue_reward({"incoming": (5, 3)}, {"incoming": (2, 1)}) == 5.0
     assert ql.delta_queue_reward({"incoming": (2, 1)}, {"incoming": (5, 3)}) == -5.0
+
+
+def test_compute_reward_variants_and_validation():
+    assert ql.compute_reward("delta_queue", {"incoming": (5, 3)}, {"incoming": (2, 1)}, {}) == 5.0
+    assert ql.compute_reward("mean_queue", {}, {}, {"mean_queue": 12.5}) == -12.5
+    assert ql.compute_reward(
+        "queue_wait", {}, {}, {"mean_queue": 10.0}, max_wait=50.0, wait_weight=0.1
+    ) == pytest.approx(-15.0)
+    with pytest.raises(ValueError, match="reward_type"):
+        ql.compute_reward("unknown", {}, {}, {"mean_queue": 0.0})
+    with pytest.raises(ValueError, match="wait_weight"):
+        ql.compute_reward("queue_wait", {}, {}, {"mean_queue": 0.0}, wait_weight=-0.1)
+    with pytest.raises(ValueError, match="wait_weight"):
+        ql.compute_reward("queue_wait", {}, {}, {"mean_queue": 0.0}, wait_weight=float("nan"))
+    with pytest.raises(ValueError, match="max_wait"):
+        ql.compute_reward("queue_wait", {}, {}, {"mean_queue": 0.0}, max_wait=-1.0)
 
 
 @pytest.mark.parametrize("change", ["length", "negative", "phase", "fraction"])
@@ -199,7 +210,17 @@ def test_real_train_save_load_and_read_only_evaluation(tmp_path, monkeypatch):
     output = tmp_path / "train"
     table, metadata = ql.train("ingolstadt1", output, episodes=2)
     assert metadata["training"]["episodes_trained"] == 2
+    assert metadata["training"]["reward"] == "queue_wait"
+    assert metadata["training"]["wait_weight"] == 0.1
     assert table and any(value != 0 for row in table.values() for value in row)
+    with (output / "episode_001" / "actions.csv").open(newline="") as f:
+        action_rows = list(csv.DictReader(f))
+    assert action_rows and "max_wait" in action_rows[0]
+    for row in action_rows:
+        max_wait = float(row["max_wait"])
+        mean_queue = float(row["mean_queue"])
+        assert max_wait >= 0 and max_wait == max_wait
+        assert float(row["reward"]) == pytest.approx(-mean_queue - 0.1 * max_wait)
     model = output / "ingolstadt1_q_table.json"
     assert ql.load_q_table(model, short_env("ingolstadt1"))[0] == table
     before_bytes = model.read_bytes()
@@ -270,3 +291,81 @@ def test_invalid_training_settings_create_no_output(tmp_path, kwargs):
     with pytest.raises(ValueError):
         ql.train("ingolstadt1", output, **kwargs)
     assert not output.exists()
+
+
+def test_phase_demand_wait_encoding_and_save_load(tmp_path):
+    env = SumoEnv("ingolstadt1")
+    encoding = ql.build_encoding(env, state_scheme="phase_demand_wait", overdue_seconds=120.0)
+    assert encoding["scheme"] == "phase_demand_wait"
+    assert encoding["overdue_seconds"] == 120.0
+    lanes = encoding["incoming_lanes"]
+    p2_lane = encoding["phase_lanes"]["2"][0]
+    p4_lane = encoding["phase_lanes"]["4"][0]
+
+    no_green = ql.init_no_green(env.actions)
+    assert no_green == {0: 0.0, 2: 0.0, 4: 0.0}
+    ql.update_no_green(no_green, 0, 30)
+    assert no_green == {0: 0.0, 2: 30.0, 4: 30.0}
+    ql.update_no_green(no_green, 2, 100)
+    assert no_green == {0: 100.0, 2: 0.0, 4: 130.0}
+
+    # Duoi nguong overdue_seconds -> overdue_phase = -1
+    state = {"incoming": [0] * len(lanes), "phase": 0}
+    state["incoming"][lanes.index(p2_lane)] = 3
+    assert ql.encode_state(state, encoding, {0: 0.0, 2: 119.0, 4: 130.0})[-1] == -1
+
+    # Vuot nguong nhung pha 4 khong co xe cho -> overdue_phase = -1
+    assert ql.encode_state(state, encoding, {0: 0.0, 2: 60.0, 4: 200.0})[-1] == -1
+
+    # Ca pha 2 va pha 4 co xe cho va vuot nguong -> chon pha 4 (no_green lon hon)
+    state["incoming"][lanes.index(p4_lane)] = 1
+    assert ql.encode_state(state, encoding, {0: 0.0, 2: 120.0, 4: 150.0})[-1] == 4
+
+    # Pha hien tai (phase=0) khong duoc chon lam overdue_phase
+    state_zero = {"incoming": [0] * len(lanes), "phase": 0}
+    assert ql.encode_state(state_zero, encoding, {0: 500.0, 2: 0.0, 4: 0.0})[-1] == -1
+
+    # Luu/tai round-trip va tu choi state sai
+    meta = ql.make_metadata(env, episodes=1, alpha=0.1, gamma=0.95,
+                            epsilon_start=1.0, epsilon_min=0.05, exploration_seed=7,
+                            state_scheme="phase_demand_wait", overdue_seconds=120.0)
+    table = {(2, 0, 1, 4): [-1.0, 2.0, 3.0]}
+    path = tmp_path / "pdw_model.json"
+    ql.save_q_table(path, table, meta)
+    assert ql.load_q_table(path, env) == (table, meta)
+
+    bad_path = tmp_path / "pdw_bad.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["rows"][0]["state"] = [2, 0, 1, 99]
+    bad_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid encoded state"):
+        ql.load_q_table(bad_path, env)
+
+    bad_len_path = tmp_path / "pdw_bad_len.json"
+    payload["rows"][0]["state"] = [2, 0, 1]
+    bad_len_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid encoded state"):
+        ql.load_q_table(bad_len_path, env)
+
+
+def test_real_sumo_phase_demand_wait_train_and_eval(tmp_path, monkeypatch):
+    real_env = ql.SumoEnv
+
+    def short_env(*args, **kwargs):
+        env = real_env(*args, **kwargs)
+        env.end = env.begin + 47
+        return env
+
+    monkeypatch.setattr(ql, "SumoEnv", short_env)
+    monkeypatch.setattr(evaluate, "SumoEnv", short_env)
+    output = tmp_path / "train_pdw"
+    table, metadata = ql.train(
+        "ingolstadt1", output, episodes=1,
+        reward_type="queue_wait", wait_weight=0.1,
+        state_scheme="phase_demand_wait", overdue_seconds=120.0,
+    )
+    assert metadata["encoding"]["scheme"] == "phase_demand_wait"
+    assert all(len(state) == 4 for state in table)
+    model = output / "ingolstadt1_q_table.json"
+    result = evaluate.run_evaluation("ingolstadt1", "QL", 42, tmp_path / "eval_pdw", model)
+    assert result["simulation_seconds"] == 47 and result["process_closed"]

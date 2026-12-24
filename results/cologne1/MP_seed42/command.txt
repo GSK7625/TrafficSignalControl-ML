@@ -1,4 +1,4 @@
-C:\Program Files (x86)\SUMO\bin\sumo.exe
+C:\Program Files (x86)\SUMO\bin\sumo-gui.exe
 -c
 C:\Users\dotru\Documents\TrafficSignalControl-ML\data\cologne1\cologne1.sumocfg
 --step-length
@@ -15,6 +15,8 @@ teleport
 true
 --duration-log.disable
 true
+--start
+--quit-on-end
 --log
 C:\Users\dotru\Documents\TrafficSignalControl-ML\results\cologne1\MP_seed42\sumo.log
 --error-log

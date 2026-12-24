@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-from fractions import Fraction
 import hashlib
 import json
 import math
@@ -20,6 +19,20 @@ from evaluation_metrics import SIGNAL_FIELDS, write_signal_sample
 
 
 RELATIVE_LEVELS = 3
+REWARD_TYPES = ("delta_queue", "mean_queue", "queue_wait")
+STATE_SCHEMES = ("phase_demand", "phase_demand_wait")
+DEFAULT_OVERDUE_SECONDS = 120.0
+
+
+def init_no_green(actions):
+    """Khoi tao bo dem so giay chua duoc cap xanh cho tung pha."""
+    return {action: 0.0 for action in actions}
+
+
+def update_no_green(no_green, action, elapsed):
+    """Reset pha vua duoc xanh ve 0; cong elapsed cho cac pha con lai."""
+    for phase in no_green:
+        no_green[phase] = 0.0 if phase == action else no_green[phase] + float(elapsed)
 
 
 def episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min):
@@ -36,33 +49,35 @@ def episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min):
                * (episode - 1) / (decay_episodes - 1))
 
 
-def build_encoding(env):
-    """Anh xa moi pha xanh toi trong so 1/d_i cua tung lane vao (tranh thien vi tap con)."""
+def build_encoding(env, *, state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
+    """Anh xa moi pha xanh toi tap lane vao co tin hieu G (khong dem trung lane)."""
+    if state_scheme not in STATE_SCHEMES:
+        raise ValueError(f"state_scheme must be one of {STATE_SCHEMES}")
+    if (isinstance(overdue_seconds, bool) or not isinstance(overdue_seconds, (int, float))
+            or not math.isfinite(overdue_seconds) or overdue_seconds <= 0):
+        raise ValueError("overdue_seconds must be a positive finite number")
     lanes = env.incoming_lanes
     if len(lanes) != len(set(lanes)):
         raise ValueError("Encoding cannot contain duplicate lanes")
-    movements = sorted({(incoming, outgoing) for _, incoming, outgoing, _ in env.links})
-    counts = {lane: 0 for lane in lanes}
-    for incoming, _ in movements:
-        counts[incoming] += 1
-    phase_lane_weights = {}
-    for phase in env.actions:
-        served = {(incoming, outgoing) for link_idx, incoming, outgoing, _ in env.links
-                  if env.green_states[phase][link_idx] == "G"}
-        served_counts = {}
-        for incoming, _ in served:
-            served_counts[incoming] = served_counts.get(incoming, 0) + 1
-        phase_lane_weights[str(phase)] = {
-            lane: [served_counts[lane], counts[lane]]
-            for lane in sorted(served_counts)
-        }
-    return {
-        "scheme": "phase_demand_weighted",
+    lane_set = set(lanes)
+    phase_lanes = {
+        str(phase): sorted({
+            incoming
+            for link_idx, incoming, _, _ in env.links
+            if env.green_states[phase][link_idx] == "G" and incoming in lane_set
+        })
+        for phase in env.actions
+    }
+    encoding = {
+        "scheme": state_scheme,
         "levels": RELATIVE_LEVELS,
         "phase_ids": list(env.actions),
         "incoming_lanes": list(lanes),
-        "phase_lane_weights": phase_lane_weights,
+        "phase_lanes": phase_lanes,
     }
+    if state_scheme == "phase_demand_wait":
+        encoding["overdue_seconds"] = float(overdue_seconds)
+    return encoding
 
 
 def delta_queue_reward(state, next_state):
@@ -70,8 +85,23 @@ def delta_queue_reward(state, next_state):
     return float(sum(state["incoming"]) - sum(next_state["incoming"]))
 
 
-def encode_state(state, encoding):
-    """Ma hoa thanh (top1_phase, current_phase, current_phase_level) theo trong so 1/d_i."""
+def compute_reward(reward_type, state, next_state, info, *, max_wait=0.0, wait_weight=0.1):
+    """Tinh reward theo cong thuc da chon: delta_queue, mean_queue hoac queue_wait."""
+    if reward_type not in REWARD_TYPES:
+        raise ValueError(f"reward_type must be one of {REWARD_TYPES}")
+    if not math.isfinite(wait_weight) or wait_weight < 0:
+        raise ValueError("wait_weight must be a nonnegative finite number")
+    if not math.isfinite(max_wait) or max_wait < 0:
+        raise ValueError("max_wait must be a nonnegative finite number")
+    if reward_type == "delta_queue":
+        return delta_queue_reward(state, next_state)
+    if reward_type == "mean_queue":
+        return -float(info["mean_queue"])
+    return -float(info["mean_queue"]) - float(wait_weight) * float(max_wait)
+
+
+def encode_state(state, encoding, no_green=None):
+    """Ma hoa thanh (top1_phase, current_phase, current_phase_level[, overdue_phase])."""
     lanes = encoding["incoming_lanes"]
     queues = state["incoming"]
     if len(queues) != len(lanes):
@@ -82,18 +112,37 @@ def encode_state(state, encoding):
         raise ValueError("Only nonterminal states with a valid green phase can be encoded")
     lane_queue = dict(zip(lanes, queues))
     phase_queues = {
-        phase: sum(
-            (Fraction(num, den) * lane_queue[lane]
-             for lane, (num, den) in encoding["phase_lane_weights"][str(phase)].items()),
-            Fraction(0),
-        )
+        phase: sum(lane_queue[lane] for lane in encoding["phase_lanes"][str(phase)])
         for phase in encoding["phase_ids"]
     }
-    max_queue = max(phase_queues.values(), default=Fraction(0))
+    max_queue = max(phase_queues.values(), default=0)
     top1_phase = -1 if max_queue == 0 else max(encoding["phase_ids"], key=phase_queues.__getitem__)
     cur_queue = phase_queues[state["phase"]]
     cur_level = 0 if cur_queue == 0 else (1 if 2 * cur_queue < max_queue else 2)
-    return (top1_phase, state["phase"], cur_level)
+    scheme = encoding.get("scheme")
+    if scheme == "phase_demand":
+        return (top1_phase, state["phase"], cur_level)
+    if scheme == "phase_demand_wait":
+        if not isinstance(no_green, dict):
+            raise ValueError("phase_demand_wait requires a no_green dict")
+        for phase in encoding["phase_ids"]:
+            if phase not in no_green:
+                raise ValueError(f"no_green missing phase {phase}")
+            value = no_green[phase]
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < 0):
+                raise ValueError("no_green values must be nonnegative finite numbers")
+        overdue = encoding["overdue_seconds"]
+        candidates = [
+            p for p in encoding["phase_ids"]
+            if p != state["phase"] and phase_queues[p] > 0 and no_green[p] >= overdue
+        ]
+        overdue_phase = (
+            -1 if not candidates
+            else max(candidates, key=lambda p: (no_green[p], phase_queues[p]))
+        )
+        return (top1_phase, state["phase"], cur_level, overdue_phase)
+    raise ValueError(f"Unsupported encoding scheme: {scheme}")
 
 
 def get_q_values(q_table, state, actions, create=True):
@@ -148,22 +197,29 @@ def source_hashes(env):
 
 
 def make_metadata(env, *, episodes, alpha, gamma, epsilon_start, epsilon_min, exploration_seed,
-                  decay_episodes=15):
+                  decay_episodes=15, reward_type="queue_wait", wait_weight=0.1,
+                  state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
     if not 0 < alpha <= 1 or not 0 <= gamma <= 1:
         raise ValueError("alpha must be in (0, 1], gamma in [0, 1]")
     if type(episodes) is not int or episodes < 1:
         raise ValueError("episodes must be a positive integer")
+    if reward_type not in REWARD_TYPES:
+        raise ValueError(f"reward_type must be one of {REWARD_TYPES}")
+    if not math.isfinite(wait_weight) or wait_weight < 0:
+        raise ValueError("wait_weight must be a nonnegative finite number")
     episode_epsilon(1, decay_episodes, epsilon_start, epsilon_min)
     if type(exploration_seed) is not int or not 0 <= exploration_seed < 2**31:
         raise ValueError("exploration_seed must be an integer in [0, 2**31)")
     return {
         "schema_version": 1, "algorithm": "Q-Learning", "map": env.map_name,
-        "actions": list(env.actions), "encoding": build_encoding(env),
+        "actions": list(env.actions),
+        "encoding": build_encoding(env, state_scheme=state_scheme, overdue_seconds=overdue_seconds),
         "environment": environment_config(env), "source_hashes": source_hashes(env),
         "sumo_version": None,
         "training": {"alpha": alpha, "gamma": gamma, "discount_unit": "decision",
                      "tie_break": "first in actions",
-                     "reward": "delta_queue",
+                     "reward": reward_type,
+                     "wait_weight": float(wait_weight) if reward_type == "queue_wait" else None,
                      "seed_schedule": "seed + episode - 1",
                      "episodes_trained": 0, "sumo_seed": env.seed,
                      "exploration_seed": exploration_seed,
@@ -187,23 +243,39 @@ def load_q_table(path, env):
     """Tu choi neu khac map, encoding, thoi gian, du lieu dau vao hoac dong sai dinh dang."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     metadata = payload["metadata"]
+    enc = metadata.get("encoding")
+    scheme = enc.get("scheme") if isinstance(enc, dict) else None
+    if scheme not in STATE_SCHEMES:
+        raise ValueError("Model encoding does not match the environment")
+    overdue_seconds = enc.get("overdue_seconds", DEFAULT_OVERDUE_SECONDS)
+    try:
+        expected_encoding = build_encoding(
+            env, state_scheme=scheme, overdue_seconds=overdue_seconds
+        )
+    except ValueError as exc:
+        raise ValueError("Model encoding does not match the environment") from exc
     expected = {"algorithm": "Q-Learning", "map": env.map_name,
-                "actions": list(env.actions), "encoding": build_encoding(env),
+                "actions": list(env.actions), "encoding": expected_encoding,
                 "environment": environment_config(env), "source_hashes": source_hashes(env)}
     for key, value in expected.items():
         if metadata.get(key) != value:
             raise ValueError(f"Model {key} does not match the environment")
     encoding = metadata["encoding"]
+    expected_len = 4 if scheme == "phase_demand_wait" else 3
     q_table = {}
     for row in payload["rows"]:
         state, values = row["state"], row["values"]
-        if len(state) != 3 or any(type(x) is not int for x in state):
+        if len(state) != expected_len or any(type(x) is not int for x in state):
             raise ValueError("Invalid encoded state in model")
-        top1_phase, phase, level = state
+        top1_phase, phase, level = state[:3]
         if not (top1_phase == -1 or top1_phase in env.actions):
             raise ValueError("Invalid encoded state in model")
         if phase not in env.actions or not 0 <= level < encoding["levels"]:
             raise ValueError("Invalid encoded state in model")
+        if scheme == "phase_demand_wait":
+            overdue_phase = state[3]
+            if not (overdue_phase == -1 or overdue_phase in env.actions):
+                raise ValueError("Invalid encoded state in model")
         if (len(values) != len(env.actions)
                 or any(type(q) not in (int, float) or not math.isfinite(q) for q in values)):
             raise ValueError("Invalid Q-values in model")
@@ -218,6 +290,10 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
     """Chay mot episode train; ghi nhan chi so va bang chung cap nhat Q."""
     encoding = metadata["encoding"]
     settings = metadata["training"]
+    reward_type = settings.get("reward", "queue_wait")
+    wait_weight = settings.get("wait_weight", 0.1)
+    if wait_weight is None:
+        wait_weight = 0.0
     output = env.output_dir
     output.mkdir(parents=True, exist_ok=False)
     total_reward, queue_seconds, collisions, teleports, unseen = 0, 0, 0, 0, 0
@@ -226,6 +302,7 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
     steps = 0
     try:
         state = env.reset()
+        no_green = init_no_green(env.actions)
         metadata["sumo_version"] = list(env.conn.getVersion())
         run_metadata = {**metadata, "mode": "train", "episode": episode, "sumo_seed": env.seed,
                         "epsilon": epsilon, "exploration_seed": settings["exploration_seed"],
@@ -239,19 +316,22 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
                 "decision", "start", "end", "previous_phase", "action", "elapsed",
                 "incoming", "outgoing", "encoded_state", "next_encoded_state", "epsilon",
                 "q_before", "next_max", "q_after", "green", "yellow", "all_red",
-                "queue_seconds", "mean_queue", "reward", "done"))
+                "queue_seconds", "mean_queue", "max_wait", "reward", "done"))
             signals.writeheader()
             actions.writeheader()
             done = False
             while not done:
-                encoded = encode_state(state, encoding)
+                encoded = encode_state(state, encoding, no_green)
                 unseen += encoded not in q_table
                 action = choose_action(q_table, encoded, env.actions, epsilon, rng)
                 before = list(get_q_values(q_table, encoded, env.actions, create=False))
                 next_state, _, done, info = env.step(action)
-                reward = delta_queue_reward(state, next_state)
+                update_no_green(no_green, action, info["elapsed"])
+                max_wait = env.max_incoming_waiting_time() if reward_type == "queue_wait" else 0.0
+                reward = compute_reward(reward_type, state, next_state, info,
+                                        max_wait=max_wait, wait_weight=wait_weight)
                 # Trang thai ket thuc co the co phase=None trong luc vang/do tat ca; khong ma hoa no.
-                next_encoded = None if done else encode_state(next_state, encoding)
+                next_encoded = None if done else encode_state(next_state, encoding, no_green)
                 next_max = None if done else max(get_q_values(q_table, next_encoded, env.actions, create=False))
                 update_q_value(q_table, encoded, action, reward, next_encoded, done,
                                env.actions, settings["alpha"], settings["gamma"])
@@ -276,7 +356,7 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
                     "next_encoded_state": json.dumps(next_encoded), "epsilon": epsilon,
                     "q_before": json.dumps(before), "next_max": next_max,
                     "q_after": json.dumps(after), "mean_queue": info["mean_queue"],
-                    "reward": reward, "done": done})
+                    "max_wait": max_wait, "reward": reward, "done": done})
                 steps += 1
                 state = next_state
             assert env.conn.simulation.getTime() == env.end
@@ -325,13 +405,17 @@ def write_summary_row(writer, result):
 
 
 def train(map_name, output, episodes, *, seed=23423, exploration_seed=7,
-          alpha=0.1, gamma=0.95, epsilon_start=1.0, epsilon_min=0.05, decay_episodes=15):
+          alpha=0.1, gamma=0.95, epsilon_start=1.0, epsilon_min=0.05, decay_episodes=15,
+          reward_type="queue_wait", wait_weight=0.1,
+          state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
     """Bat dau bang Q moi; giu mot RNG kham pha xuyen suot cac episode SUMO doc lap."""
     output = Path(output)
     env = SumoEnv(map_name, seed=seed)
     metadata = make_metadata(env, episodes=episodes, alpha=alpha, gamma=gamma,
                              epsilon_start=epsilon_start, epsilon_min=epsilon_min,
-                             exploration_seed=exploration_seed, decay_episodes=decay_episodes)
+                             exploration_seed=exploration_seed, decay_episodes=decay_episodes,
+                             reward_type=reward_type, wait_weight=wait_weight,
+                             state_scheme=state_scheme, overdue_seconds=overdue_seconds)
     output.mkdir(parents=True, exist_ok=False)
     rng = random.Random(exploration_seed)
     q_table = {}
@@ -364,11 +448,17 @@ def main():
     parser.add_argument("--epsilon-start", type=float, default=1.0)
     parser.add_argument("--epsilon-min", type=float, default=0.05)
     parser.add_argument("--decay-episodes", type=int, default=15)
+    parser.add_argument("--reward", choices=REWARD_TYPES, default="queue_wait")
+    parser.add_argument("--wait-weight", type=float, default=0.1)
+    parser.add_argument("--state", choices=STATE_SCHEMES, default="phase_demand_wait")
+    parser.add_argument("--overdue-seconds", type=float, default=DEFAULT_OVERDUE_SECONDS)
     args = parser.parse_args()
     train(args.map, args.output, args.episodes, seed=args.seed,
           exploration_seed=args.exploration_seed, alpha=args.alpha, gamma=args.gamma,
           epsilon_start=args.epsilon_start, epsilon_min=args.epsilon_min,
-          decay_episodes=args.decay_episodes)
+          decay_episodes=args.decay_episodes, reward_type=args.reward,
+          wait_weight=args.wait_weight, state_scheme=args.state,
+          overdue_seconds=args.overdue_seconds)
 
 
 if __name__ == "__main__":

@@ -204,6 +204,18 @@ class SumoEnv:
             "phase": self.current_phase,
         }
 
+    def max_incoming_waiting_time(self):
+        """Thoi gian cho lien tuc lon nhat (giay) cua xe tren cac lane dau vao."""
+        if self.conn is None:
+            raise RuntimeError("Call reset() before reading waiting time")
+        max_wait = 0.0
+        for lane in self.incoming_lanes:
+            for vehicle in self.conn.lane.getLastStepVehicleIDs(lane):
+                wait = float(self.conn.vehicle.getWaitingTime(vehicle))
+                if wait > max_wait:
+                    max_wait = wait
+        return max_wait
+
     def _junction_vehicles(self):
         """Xe dang tren lane noi bo HOAC co duoi xe van con nam tren diem ra."""
         vehicle_api = self.conn.vehicle

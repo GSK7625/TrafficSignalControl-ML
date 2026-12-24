@@ -44,12 +44,14 @@ def sha256(path):
 def greedy_steps(env, table, encoding):
     """QL tham lam dong bang, khong cap nhat bang Q."""
     state = env.get_state()
+    no_green = ql.init_no_green(env.actions)
     done = False
     while not done:
-        encoded = ql.encode_state(state, encoding)
+        encoded = ql.encode_state(state, encoding, no_green)
         action = ql.choose_action(table, encoded, env.actions, epsilon=0)
         values = ql.get_q_values(table, encoded, env.actions, create=False)
         next_state, reward, done, info = env.step(action)
+        ql.update_no_green(no_green, action, info['elapsed'])
         yield {**info, 'state': state, 'encoded_state': encoded,
                'unseen': encoded not in table, 'q_values': values, 'reward': reward}
         state = next_state

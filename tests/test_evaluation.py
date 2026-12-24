@@ -253,3 +253,48 @@ def test_plot_comparison_reads_summary_and_rejects_mixed_maps(tmp_path):
     charts = pc.plot_results(items, chart, separate=True)
     assert len(charts) == 6
     assert all(p.exists() and p.read_bytes().startswith(b'\x89PNG') for p in charts)
+
+
+def test_plot_learning_generates_six_pngs(tmp_path):
+    import sys
+    from sumo_env import ROOT
+
+    tools_dir = str(ROOT / 'tools')
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import plot_learning as pl
+
+    train_dir = tmp_path / 'train'
+    eval_dir = tmp_path / 'eval'
+    out_dir = tmp_path / 'plots'
+    (train_dir / 'episode_001').mkdir(parents=True)
+    (train_dir / 'episode_002').mkdir(parents=True)
+    eval_dir.mkdir(parents=True)
+
+    with (train_dir / 'training.csv').open('w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['episode', 'epsilon', 'queue_seconds', 'simulation_seconds'])
+        w.writerow([1, 1.0, 3600, 3600])
+        w.writerow([2, 0.5, 1800, 3600])
+
+    q1 = {'rows': [{'state': [0, 0, 1], 'values': [-10.0, -2.0, -5.0]}]}
+    q2 = {'rows': [{'state': [0, 0, 1], 'values': [-4.0, -1.0, -6.0]},
+                   {'state': [2, 0, 2], 'values': [-3.0, -8.0, -2.0]}]}
+    (train_dir / 'episode_001' / 'q_table.json').write_text(json.dumps(q1), encoding='utf-8')
+    (train_dir / 'episode_002' / 'q_table.json').write_text(json.dumps(q2), encoding='utf-8')
+    (train_dir / 'ingolstadt1_q_table.json').write_text(json.dumps(q2), encoding='utf-8')
+
+    (eval_dir / 'metadata.json').write_text(json.dumps({
+        'map': 'ingolstadt1', 'actions': [0, 2, 4], 'begin': 0.0, 'end': 94.0
+    }), encoding='utf-8')
+    with (eval_dir / 'actions.csv').open('w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['decision', 'start', 'end', 'action', 'encoded_state'])
+        w.writerow([0, 0, 30, 0, '[0, 0, 1]'])
+        w.writerow([1, 30, 64, 2, '[2, 0, 2]'])
+        w.writerow([2, 64, 94, 0, '[9, 9, 9]'])  # unseen state fallback check
+
+    paths = pl.generate_all_plots(train_dir, eval_dir, out_dir, top_k=5)
+    assert len(paths) == 6
+    assert all(p.exists() and p.read_bytes().startswith(b'\x89PNG') and p.stat().st_size > 1000
+               for p in paths)

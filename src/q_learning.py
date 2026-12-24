@@ -49,6 +49,24 @@ def episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min):
                * (episode - 1) / (decay_episodes - 1))
 
 
+def episode_alpha(episode, decay_episodes, alpha_start, alpha_min=None):
+    """Giam alpha tuyen tinh theo episode; giu co dinh alpha_start neu alpha_min la None."""
+    if type(episode) is not int or episode < 1 or type(decay_episodes) is not int or decay_episodes < 1:
+        raise ValueError("Episode and decay length must be positive integers")
+    if not 0 < alpha_start <= 1:
+        raise ValueError("alpha_start must be in (0, 1]")
+    if alpha_min is None:
+        return float(alpha_start)
+    if not 0 < alpha_min <= alpha_start <= 1:
+        raise ValueError("Require 0 < alpha_min <= alpha_start <= 1")
+    if episode == 1:
+        return float(alpha_start)
+    if episode > decay_episodes or alpha_start == alpha_min:
+        return float(alpha_min)
+    return max(float(alpha_min), float(alpha_start) - (float(alpha_start) - float(alpha_min))
+               * (episode - 1) / (decay_episodes - 1))
+
+
 def build_encoding(env, *, state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
     """Anh xa moi pha xanh toi tap lane vao co tin hieu G (khong dem trung lane)."""
     if state_scheme not in STATE_SCHEMES:
@@ -198,7 +216,8 @@ def source_hashes(env):
 
 def make_metadata(env, *, episodes, alpha, gamma, epsilon_start, epsilon_min, exploration_seed,
                   decay_episodes=15, reward_type="queue_wait", wait_weight=0.1,
-                  state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
+                  state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS,
+                  alpha_min=None):
     if not 0 < alpha <= 1 or not 0 <= gamma <= 1:
         raise ValueError("alpha must be in (0, 1], gamma in [0, 1]")
     if type(episodes) is not int or episodes < 1:
@@ -208,24 +227,30 @@ def make_metadata(env, *, episodes, alpha, gamma, epsilon_start, epsilon_min, ex
     if not math.isfinite(wait_weight) or wait_weight < 0:
         raise ValueError("wait_weight must be a nonnegative finite number")
     episode_epsilon(1, decay_episodes, epsilon_start, epsilon_min)
+    if alpha_min is not None:
+        episode_alpha(1, decay_episodes, alpha, alpha_min)
     if type(exploration_seed) is not int or not 0 <= exploration_seed < 2**31:
         raise ValueError("exploration_seed must be an integer in [0, 2**31)")
+    training = {"alpha": alpha, "gamma": gamma, "discount_unit": "decision",
+                "tie_break": "first in actions",
+                "reward": reward_type,
+                "wait_weight": float(wait_weight) if reward_type == "queue_wait" else None,
+                "seed_schedule": "seed + episode - 1",
+                "episodes_trained": 0, "sumo_seed": env.seed,
+                "exploration_seed": exploration_seed,
+                "episodes_planned": episodes,
+                "epsilon_schedule": {"name": "linear", "start": epsilon_start,
+                                     "minimum": epsilon_min, "decay_episodes": decay_episodes}}
+    if alpha_min is not None:
+        training["alpha_schedule"] = {"name": "linear", "start": alpha,
+                                      "minimum": alpha_min, "decay_episodes": decay_episodes}
     return {
         "schema_version": 1, "algorithm": "Q-Learning", "map": env.map_name,
         "actions": list(env.actions),
         "encoding": build_encoding(env, state_scheme=state_scheme, overdue_seconds=overdue_seconds),
         "environment": environment_config(env), "source_hashes": source_hashes(env),
         "sumo_version": None,
-        "training": {"alpha": alpha, "gamma": gamma, "discount_unit": "decision",
-                     "tie_break": "first in actions",
-                     "reward": reward_type,
-                     "wait_weight": float(wait_weight) if reward_type == "queue_wait" else None,
-                     "seed_schedule": "seed + episode - 1",
-                     "episodes_trained": 0, "sumo_seed": env.seed,
-                     "exploration_seed": exploration_seed,
-                     "episodes_planned": episodes,
-                     "epsilon_schedule": {"name": "linear", "start": epsilon_start,
-                                          "minimum": epsilon_min, "decay_episodes": decay_episodes}},
+        "training": training,
     }
 
 
@@ -286,10 +311,11 @@ def load_q_table(path, env, *, expected_algorithm="Q-Learning"):
     return q_table, metadata
 
 
-def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
+def run_episode(env, q_table, metadata, *, episode, epsilon, rng, alpha=None):
     """Chay mot episode train; ghi nhan chi so va bang chung cap nhat Q."""
     encoding = metadata["encoding"]
     settings = metadata["training"]
+    step_alpha = settings["alpha"] if alpha is None else alpha
     reward_type = settings.get("reward", "queue_wait")
     wait_weight = settings.get("wait_weight", 0.1)
     if wait_weight is None:
@@ -305,7 +331,8 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
         no_green = init_no_green(env.actions)
         metadata["sumo_version"] = list(env.conn.getVersion())
         run_metadata = {**metadata, "mode": "train", "episode": episode, "sumo_seed": env.seed,
-                        "epsilon": epsilon, "exploration_seed": settings["exploration_seed"],
+                        "epsilon": epsilon, "alpha": step_alpha,
+                        "exploration_seed": settings["exploration_seed"],
                         "action_order": list(env.actions), "begin": env.begin, "end": env.end,
                         "incoming_lanes": env.incoming_lanes, "outgoing_lanes": env.outgoing_lanes}
         (output / "metadata.json").write_text(json.dumps(run_metadata, indent=2), encoding="utf-8")
@@ -334,7 +361,7 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
                 next_encoded = None if done else encode_state(next_state, encoding, no_green)
                 next_max = None if done else max(get_q_values(q_table, next_encoded, env.actions, create=False))
                 update_q_value(q_table, encoded, action, reward, next_encoded, done,
-                               env.actions, settings["alpha"], settings["gamma"])
+                               env.actions, step_alpha, settings["gamma"])
                 after = get_q_values(q_table, encoded, env.actions, create=False)
                 assert info["action"] == action and info["end"] <= env.end
                 if not done:
@@ -377,6 +404,7 @@ def run_episode(env, q_table, metadata, *, episode, epsilon, rng):
         "map": env.map_name, "episode": episode, "sumo_seed": env.seed,
         "training_sumo_seed": settings["sumo_seed"], "exploration_seed": settings["exploration_seed"],
         "training_exploration_seed": settings["exploration_seed"], "epsilon": epsilon,
+        "alpha": step_alpha,
         "total_reward": total_reward, "queue_seconds": queue_seconds, "q_states": len(q_table),
         "unseen_decisions": unseen, "control_calls": steps, "action_counts": action_counts,
         "begin": env.begin, "end": env.end, "simulation_seconds": env.end - env.begin,
@@ -405,13 +433,13 @@ def write_summary_row(writer, result):
 
 
 def train(map_name, output, episodes, *, seed=23423, exploration_seed=7,
-          alpha=0.1, gamma=0.95, epsilon_start=1.0, epsilon_min=0.05, decay_episodes=15,
-          reward_type="queue_wait", wait_weight=0.1,
+          alpha=0.1, alpha_min=None, gamma=0.95, epsilon_start=1.0, epsilon_min=0.05,
+          decay_episodes=15, reward_type="queue_wait", wait_weight=0.1,
           state_scheme="phase_demand", overdue_seconds=DEFAULT_OVERDUE_SECONDS):
     """Bat dau bang Q moi; giu mot RNG kham pha xuyen suot cac episode SUMO doc lap."""
     output = Path(output)
     env = SumoEnv(map_name, seed=seed)
-    metadata = make_metadata(env, episodes=episodes, alpha=alpha, gamma=gamma,
+    metadata = make_metadata(env, episodes=episodes, alpha=alpha, alpha_min=alpha_min, gamma=gamma,
                              epsilon_start=epsilon_start, epsilon_min=epsilon_min,
                              exploration_seed=exploration_seed, decay_episodes=decay_episodes,
                              reward_type=reward_type, wait_weight=wait_weight,
@@ -424,9 +452,11 @@ def train(map_name, output, episodes, *, seed=23423, exploration_seed=7,
         writer.writeheader()
         for episode in range(1, episodes + 1):
             epsilon = episode_epsilon(episode, decay_episodes, epsilon_start, epsilon_min)
+            step_alpha = episode_alpha(episode, decay_episodes, alpha, alpha_min)
             episode_seed = seed + (episode - 1)
             env = SumoEnv(map_name, output / f"episode_{episode:03d}", episode_seed)
-            result = run_episode(env, q_table, metadata, episode=episode, epsilon=epsilon, rng=rng)
+            result = run_episode(env, q_table, metadata, episode=episode, epsilon=epsilon,
+                                 rng=rng, alpha=step_alpha)
             metadata["training"]["episodes_trained"] = episode
             save_q_table(env.output_dir / "q_table.json", q_table, metadata)
             write_summary_row(writer, result)
@@ -444,6 +474,8 @@ def main():
     parser.add_argument("--seed", type=int, default=23423, help="SUMO seed")
     parser.add_argument("--exploration-seed", type=int, default=7)
     parser.add_argument("--alpha", type=float, default=0.1)
+    parser.add_argument("--alpha-min", type=float, default=None,
+                        help="Neu dat, giam tuyen tinh alpha tu --alpha ve --alpha-min theo --decay-episodes")
     parser.add_argument("--gamma", type=float, default=0.95)
     parser.add_argument("--epsilon-start", type=float, default=1.0)
     parser.add_argument("--epsilon-min", type=float, default=0.05)
@@ -454,8 +486,8 @@ def main():
     parser.add_argument("--overdue-seconds", type=float, default=DEFAULT_OVERDUE_SECONDS)
     args = parser.parse_args()
     train(args.map, args.output, args.episodes, seed=args.seed,
-          exploration_seed=args.exploration_seed, alpha=args.alpha, gamma=args.gamma,
-          epsilon_start=args.epsilon_start, epsilon_min=args.epsilon_min,
+          exploration_seed=args.exploration_seed, alpha=args.alpha, alpha_min=args.alpha_min,
+          gamma=args.gamma, epsilon_start=args.epsilon_start, epsilon_min=args.epsilon_min,
           decay_episodes=args.decay_episodes, reward_type=args.reward,
           wait_weight=args.wait_weight, state_scheme=args.state,
           overdue_seconds=args.overdue_seconds)

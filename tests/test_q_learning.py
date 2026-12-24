@@ -122,6 +122,32 @@ def test_epsilon_greedy_action_ids_negative_values_and_ties():
     assert table == {state: [-5, -1, -1]}
 
 
+def test_episode_alpha_schedule_and_validation():
+    assert ql.episode_alpha(1, 10, 0.1) == pytest.approx(0.1)
+    assert ql.episode_alpha(5, 10, 0.1) == pytest.approx(0.1)
+    assert ql.episode_alpha(20, 10, 0.1, None) == pytest.approx(0.1)
+
+    assert ql.episode_alpha(1, 5, 0.1, 0.02) == pytest.approx(0.1)
+    assert ql.episode_alpha(3, 5, 0.1, 0.02) == pytest.approx(0.06)
+    assert ql.episode_alpha(5, 5, 0.1, 0.02) == pytest.approx(0.02)
+    assert ql.episode_alpha(8, 5, 0.1, 0.02) == pytest.approx(0.02)
+    assert ql.episode_alpha(1, 1, 0.1, 0.02) == pytest.approx(0.1)
+    assert ql.episode_alpha(2, 1, 0.1, 0.02) == pytest.approx(0.02)
+    assert ql.episode_alpha(3, 5, 0.05, 0.05) == pytest.approx(0.05)
+
+    for kwargs in (
+        dict(episode=0, decay_episodes=5, alpha_start=0.1, alpha_min=0.02),
+        dict(episode=1, decay_episodes=0, alpha_start=0.1, alpha_min=0.02),
+        dict(episode=1, decay_episodes=5, alpha_start=0.1, alpha_min=0.0),
+        dict(episode=1, decay_episodes=5, alpha_start=0.1, alpha_min=-0.01),
+        dict(episode=1, decay_episodes=5, alpha_start=0.1, alpha_min=0.2),
+        dict(episode=1, decay_episodes=5, alpha_start=0.0, alpha_min=None),
+        dict(episode=1, decay_episodes=5, alpha_start=1.2, alpha_min=None),
+    ):
+        with pytest.raises(ValueError):
+            ql.episode_alpha(**kwargs)
+
+
 @pytest.mark.parametrize("epsilon", [-0.1, 1.1, float("nan")])
 def test_invalid_epsilon(epsilon):
     with pytest.raises(ValueError):

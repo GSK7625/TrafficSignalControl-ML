@@ -7,7 +7,7 @@
 - **Thuật toán đối chứng:** Fixed-Time (`FT`), Max-Pressure (`MP`).
 - **Bản đồ:** `ingolstadt1` (3 pha xanh: `0, 2, 4`; 1.716 xe) và `cologne1` (8 pha xanh: `0..7`; 2.015 xe).
 - **Thời gian mô phỏng:** 3.600 giây/lượt (an toàn pha: chỉ dùng pha xanh bảo vệ `G`, vàng 3s, đỏ tối thiểu 1s và chờ giải tỏa nút tại [SumoEnv._junction_vehicles](src/sumo_env.py#L219)).
-- **Kiểm thử tự động:** `pytest` đạt **96/96 test pass**.
+- **Kiểm thử tự động:** `pytest` đạt **97/97 test pass**.
 
 ---
 
@@ -88,6 +88,19 @@ Sinh bằng [tools/plot_learning.py](tools/plot_learning.py) từ dữ liệu `t
 - **`ingolstadt1`:** Mean `|TD error|` giảm từ `18,83` → `13,23` (ep 100: `10,75`), nhưng **Policy Change Rate** vẫn ở mức **`25,0%`** trong 20 episode cuối (chỉ 1/20 lượt đổi không có state nào đổi action).
 - **`cologne1`:** Mean `|TD error|` dao động cao (`82,93` → `93,23`, ep 100: `85,60`) và **Policy Change Rate** ở mức **`28,45%`** (0/20 lượt đứng yên). Điều này chứng minh **chưa đủ bằng chứng hội tụ hoàn toàn ở 100 episode** — giải thích vì sao `ep=50` trên `cologne1` vẫn có thể cao hơn `ep=100`.
 
+### Thí nghiệm kiểm chứng hội tụ (`200` episode + `alpha` decay `0.1 → 0.01` trên `ingolstadt1`)
+
+Cùng cấu hình `exp_seed=7`, reward `queue_wait`, state `phase_demand`, đánh giá `seed=42` (`teleports=0, collisions=0`):
+
+| Cấu hình | Compl% | Valid | Wait (s) | Queue | Undep | Max No-Green (s) | Mean `\|TD error\|` (20 ep cuối / ep cuối) | Policy Change Rate (20 ep cuối / ep cuối) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `100 ep`, `alpha=0.1` cố định (`decay=80`) | **97,4%** | **1.672** | **32,9** | 4,91 | **8** | **298** | `13,23` / `10,75` | `25,00%` (1/20 lượt 0%) / `46,67%` |
+| `200 ep`, `alpha: 0.1 → 0.01` (`decay=160`) | 96,4% | 1.655 | 48,2 | **4,87** | 37 | 306 | **`10,78` / `9,46`** | **`22,00%`** (0/20 lượt 0%) / **`13,33%`** |
+
+Biểu đồ hội tụ `200 ep + alpha decay`: [07_td_error_by_episode.png](experiments/stage3/plots_alpha_decay_ep200/07_td_error_by_episode.png), [08_policy_change_rate.png](experiments/stage3/plots_alpha_decay_ep200/08_policy_change_rate.png).
+
+**Nhận xét:** Giảm dần `alpha` và tăng gấp đôi episode giúp `|TD error|` giảm rõ (`13,23 → 10,78`, ep cuối `9,46`) và làm dịu dao động policy ở ep cuối (`46,67% → 13,33%`). Tuy vậy, *Policy Change Rate* trung bình 20 ep cuối vẫn quanh `22%` do 3 nguyên nhân gốc: state nén `phase_demand` không thỏa tính chất Markov tuyệt đối, `sumo_seed` đổi theo từng episode (`seed + episode - 1`), và `epsilon_min = 0.05` vẫn tiếp tục khám phá. Đồng thời, TD error thấp hơn trên state nén không đảm bảo mọi chỉ số đánh giá đều tốt hơn (`Queue` giảm nhẹ `4,91 → 4,87`, nhưng `Wait` tăng `32,9s → 48,2s`).
+
 **Cách đọc Q-table Heatmap khi thuyết trình:** Mỗi hàng là một trạng thái `(top1_phase, current_phase, current_phase_level)` kèm số lần ghé thăm `(n=...)`; mỗi cột là một pha xanh. Ô có giá trị cao nhất được in đậm và gắn dấu `*` — chính là pha mà agent tham lam (`epsilon=0`) sẽ chọn khi gặp trạng thái đó.
 
 ---
@@ -153,7 +166,19 @@ Cài đặt tại [src/sarsa.py](src/sarsa.py) — dùng chung môi trường, s
 | `cologne1` | **`QL_r3_pd_ep100`** | **90,5%** | **1.823** | 117,02 | 51,43 | **81** | **3.140** | Phủ 8/8 pha |
 | `cologne1` | `SARSA_r3_pd_ep100` | 78,7% | 1.586 | **105,72** | **49,26** | 370 | 3.600 | Bỏ quên pha 0 |
 
-**Nhận xét ngắn:** Trên bản đồ nhỏ 3 pha (`ingolstadt1`), SARSA nhỉnh hơn Q-Learning về `completion` (`98,4%` vs `97,4%`), `wait` (`30,33s` vs `32,93s`) và `Max No-Green` (`272s` vs `298s`). Trên bản đồ 8 pha (`cologne1`), Q-Learning (Off-policy) học lạc quan theo `max Q(s', a')` nên phủ đủ cả 8/8 pha và đạt `90,5%`, trong khi SARSA bỏ quên pha 0 (`78,7%`, dù hàng đợi trung bình thấp hơn chút: `49,26` vs `51,43`). Kết quả này hiện mới chạy với 1 cặp seed (`exp_seed=7`, `eval seed=42`).
+### Độ ổn định theo `exploration_seed` của SARSA trên `ingolstadt1` (`n=3`: `7, 17, 27`, SUMO `seed=42`)
+
+| `exploration_seed` | Compl% | Valid | Wait (s) | Queue | Undep | Max No-Green (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `7*` | 98,4% | 1.688 | 30,3 | 5,10 | 8 | **272** |
+| `17` | 91,6% | 1.571 | 24,4 | **4,54** | 98 | 850 |
+| `27` | **99,1%** | **1.701** | **23,2** | 4,71 | **1** | 306 |
+| **SARSA (TB ± SD)** | **96,35 ± 4,17%** | — | **25,97 ± 3,83** | **4,78 ± 0,29** | — | **476 ± 324** |
+| *Đối chiếu QL (TB ± SD)* | *75,08 ± 33,52%* | — | *21,12 ± 17,20* | *8,46 ± 6,48* | — | *1.492 ± 1.831* |
+
+*(Cả 3 lượt evaluate đều có `teleports = 0`, `collisions = 0`. Riêng trong lúc **train** `sarsa_exp_27` ở episode 46/100 với `epsilon=0.459`, `sumo_seed=23468` có ghi nhận 1 va chạm/teleport trong nút giao giữa `h7480c2:1` và xe buýt `50_frequency1.21`; 99 episode train còn lại đều bằng 0.)*
+
+**Nhận xét ngắn:** Trên bản đồ nhỏ 3 pha (`ingolstadt1`), qua kiểm chứng `n=3` `exploration_seed` (`7, 17, 27`), **SARSA ổn định hơn rõ rệt so với Q-Learning** (`96,35 ± 4,17%` vs `75,08 ± 33,52%`, không bị sập ở `exp_seed=27` như QL `36,5%`). Trên bản đồ 8 pha (`cologne1`), Q-Learning (Off-policy) học lạc quan theo `max Q(s', a')` nên phủ đủ cả 8/8 pha và đạt `90,5%`, trong khi SARSA bỏ quên pha 0 (`78,7%`, dù hàng đợi trung bình thấp hơn chút: `49,26` vs `51,43`) — riêng kết quả `cologne1` hiện mới chạy với 1 cặp seed (`exp_seed=7`, `eval seed=42`).
 
 Biểu đồ học SARSA (8 ảnh/bản đồ): `experiments/stage4_sarsa/plots_ingolstadt1/` và `experiments/stage4_sarsa/plots_cologne1/`.
 
@@ -173,5 +198,5 @@ Biểu đồ học SARSA (8 ảnh/bản đồ): `experiments/stage4_sarsa/plots_
 - Kết quả đánh giá chính thức: `results/summary.csv`, `results/<map>/QL_r3_pd_ep100_seed42/`, `results/<map>/SARSA_r3_pd_ep100_seed42/`.
 - Thực nghiệm Giai đoạn 1: `experiments/stage1/`.
 - Biểu đồ Giai đoạn 2: `experiments/stage2/`.
-- Thực nghiệm & CSV Giai đoạn 3: `experiments/stage3/` ([hyperparam_summary.csv](experiments/stage3/hyperparam_summary.csv), [sumo_seeds_summary.csv](experiments/stage3/sumo_seeds_summary.csv), [exploration_seeds_summary.csv](experiments/stage3/exploration_seeds_summary.csv)).
-- Thực nghiệm & biểu đồ SARSA: `experiments/stage4_sarsa/`.
+- Thực nghiệm & CSV Giai đoạn 3: `experiments/stage3/` ([hyperparam_summary.csv](experiments/stage3/hyperparam_summary.csv), [sumo_seeds_summary.csv](experiments/stage3/sumo_seeds_summary.csv), [exploration_seeds_summary.csv](experiments/stage3/exploration_seeds_summary.csv), [convergence_summary.csv](experiments/stage3/convergence_summary.csv), [plots_alpha_decay_ep200/](experiments/stage3/plots_alpha_decay_ep200/)).
+- Thực nghiệm & biểu đồ SARSA: `experiments/stage4_sarsa/` ([exploration_seeds_summary.csv](experiments/stage4_sarsa/exploration_seeds_summary.csv)).

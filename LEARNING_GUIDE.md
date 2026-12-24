@@ -76,3 +76,26 @@ Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`s
 .\.venv\Scripts\python.exe src/evaluate.py --algorithm MP --map cologne1 --seed 42 --gui
 .\.venv\Scripts\python.exe src/evaluate.py --algorithm QL --map cologne1 --seed 42 --name QL_r3_pd_ep100 --model .\experiments\stage1\train_cologne1_r3_pd_ep100\cologne1_q_table.json --gui
 ```
+
+---
+
+## 6. 4 câu hỏi hay bị hỏi khi thuyết trình (trả lời ngắn từ số liệu thật)
+
+1. **Vì sao `reward` âm liên tục với `gamma = 0.95` lại kéo giá trị Q xuống khoảng `-155` đến `-210`?**
+   - Trong môi trường đèn giao thông, `reward = -mean_queue - 0.1 * max_wait` luôn âm (trung bình khoảng `-8` đến `-11` mỗi quyết định).
+   - Theo tổng cấp số nhân vô hạn của Discounted Return:
+     $$G_t = \sum_{k=0}^{\infty} \gamma^k r = \frac{r}{1 - \gamma}$$
+   - Với $\gamma = 0.95$, hệ số nhân là $\frac{1}{1 - 0.95} = 20$. Do đó $r \approx -9 \Rightarrow Q \approx -180$ (khớp trực tiếp với ví dụ thật `Q_old = -155.4445` ở mục 4).
+
+2. **Vì sao `r1_pd` / `r2_pd` có `Average Waiting Time` rất thấp (`7,3–10,5s`) nhưng thực chất lại tệ hơn `FT` (`21,7s`)?**
+   - Đây là **ngụy biện chọn mẫu (Survivorship Bias)**: chỉ số `average_waiting_time` chỉ tính trên nhóm **xe đã hoàn thành hợp lệ**.
+   - Hai mô hình này bỏ đói pha 4 tới `2.932–3.566` giây nên **`532–534` xe chưa kịp xuất phát (`undeparted`)** bị loại khỏi mẫu tính. Chỉ số `completion_rate` mới phơi bày rõ (`66,3%–66,5%` so với `FT = 99,1%`).
+
+3. **Vì sao `exp_seed=27` của Q-Learning trên `ingolstadt1` bị kẹt pha 2 suốt 117 quyết định liên tiếp?**
+   - Do thứ tự khám phá ngẫu nhiên, tại trạng thái `(0, 2, 0)` (pha 0 đông nhất, pha 2 đang rỗng), bảng Q học lệch thành `Q = [-197.5, -186.2, -203.5]` — **pha 2 thắng pha 0**.
+   - Khi chuyển sang evaluate tham lam (`epsilon = 0`), agent luôn chọn pha 2 ở trạng thái đó và tự khóa vào vòng lặp giữ pha 2 (`eval_dist = {2: 118, 4: 2}`), bỏ đói hoàn toàn pha 0 và pha 4 (`undeparted = 1.031` xe, `completion = 36,5%`).
+
+4. **Khác biệt bản chất giữa `max Q(s', a')` (Q-Learning, Off-policy) và `Q(s', a')` (SARSA, On-policy) khi khám phá bằng `epsilon-greedy`?**
+   - **Q-Learning** cập nhật **lạc quan** theo hành động tốt nhất lý thuyết (`max_a' Q(s', a')`), bỏ qua việc khi train agent vẫn chọn ngẫu nhiên theo `epsilon`. Điều này giúp khám phá tích cực nhưng dễ nhạy với ước lượng lệch ở một vài seed.
+   - **SARSA** cập nhật theo **hành động thực tế `a'`** vừa chọn bằng `epsilon-greedy` nên thận trọng hơn.
+   - Bằng chứng thực nghiệm trong dự án: trên `ingolstadt1` (`n=3` `exploration_seed`: `7, 17, 27`), SARSA ổn định hơn hẳn (**`96,35 ± 4,17%`** so với Q-Learning **`75,08 ± 33,52%`**, không bị sập ở `exp_seed=27`). Ngược lại, trên `cologne1` 8 pha ở 1 cặp seed (`exp_seed=7`, `eval seed=42`), Q-Learning phủ đủ 8/8 pha (`90,5%`) trong khi SARSA bỏ quên pha 0 (`78,7%`).

@@ -21,6 +21,9 @@ py -3.11 -m venv .venv
 
 # Chạy toàn bộ bộ test
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+
+# Mở giao diện desktop Tkinter để chạy đánh giá, huấn luyện và xem biểu đồ
+.\.venv\Scripts\python.exe tools/gui.py
 ```
 
 ---

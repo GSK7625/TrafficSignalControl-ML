@@ -1,20 +1,19 @@
 # Hướng dẫn đọc code và thuyết trình TrafficSignalControl-ML
 
-Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`src/`, `tools/`) và trả lời trực tiếp 5 câu hỏi thuyết trình cho **FT**, **MP**, **Q-Learning** và **SARSA**. Xem báo cáo kết quả tổng hợp tại [REPORT.md](REPORT.md).
+Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`src/`, `tools/`) và trả lời trực tiếp 5 câu hỏi thuyết trình cho **FT**, **MP** và **Q-Learning**. Xem báo cáo kết quả tổng hợp tại [REPORT.md](REPORT.md).
 
 ---
 
-## 1. Thứ tự đọc 7 file trong `src/` và 2 công cụ trong `tools/`
+## 1. Thứ tự đọc 6 file trong `src/` và 2 công cụ trong `tools/`
 
 1. **[src/sumo_env.py](src/sumo_env.py)** (304 dòng): Môi trường SUMO dùng chung. Đọc `get_state()`, `max_incoming_waiting_time()`, `step()`, `_run_signal()`, `_junction_vehicles()` và kiểm tra xung đột mạng trong `__init__()`.
 2. **[src/ft.py](src/ft.py)** (12 dòng): Baseline Fixed-Time.
 3. **[src/mp.py](src/mp.py)** (59 dòng): Baseline Max-Pressure.
 4. **[src/q_learning.py](src/q_learning.py)** (465 dòng): Tabular Q-Learning (`Off-policy`: `build_encoding`, `encode_state`, `compute_reward`, `choose_action`, `update_q_value`, `train`).
-5. **[src/sarsa.py](src/sarsa.py)** (217 dòng): Tabular SARSA (`On-policy`: tái sử dụng môi trường/state/reward của Q-Learning, khác đúng hàm `update_sarsa_value` và cách chọn trước `next_action`).
-6. **[src/evaluate.py](src/evaluate.py)** (191 dòng): Trình đánh giá công bằng cho cả FT/MP/QL/SARSA, khóa bảng Q khi evaluate (`epsilon=0`, kiểm tra SHA-256), lưu kết quả vào `results/<map>/<name>_seed<seed>/` và cập nhật `results/summary.csv`.
-7. **[src/evaluation_metrics.py](src/evaluation_metrics.py)** (254 dòng): Công thức tính metric thống nhất từ XML/CSV và đọc/ghi `results/summary.csv` (`trip_metrics`, `signal_metrics`, `read_metrics`, `upsert_summary`, `read_summary`).
-8. **[tools/plot_comparison.py](tools/plot_comparison.py)** (206 dòng): In bảng so sánh và vẽ 6 chỉ số đánh giá giữa FT, MP, QL và SARSA.
-9. **[tools/plot_learning.py](tools/plot_learning.py)** (323 dòng): Vẽ 8 biểu đồ phân tích quá trình học và hội tụ cho cả Q-Learning và SARSA (Average Queue, Epsilon, Mean Q-value, Action Distribution, **Q-table Heatmap**, Maximum No-Green Time, **Mean Absolute TD Error**, **Policy Change Rate**).
+5. **[src/evaluate.py](src/evaluate.py)** (191 dòng): Trình đánh giá công bằng cho cả FT/MP/QL, khóa bảng Q khi evaluate (`epsilon=0`, kiểm tra SHA-256), lưu kết quả vào `results/<map>/<name>_seed<seed>/` và cập nhật `results/summary.csv`.
+6. **[src/evaluation_metrics.py](src/evaluation_metrics.py)** (254 dòng): Công thức tính metric thống nhất từ XML/CSV và đọc/ghi `results/summary.csv` (`trip_metrics`, `signal_metrics`, `read_metrics`, `upsert_summary`, `read_summary`).
+7. **[tools/plot_comparison.py](tools/plot_comparison.py)** (206 dòng): In bảng so sánh và vẽ 6 chỉ số đánh giá giữa FT, MP và QL.
+8. **[tools/plot_learning.py](tools/plot_learning.py)** (323 dòng): Vẽ 8 biểu đồ phân tích quá trình học và hội tụ cho Q-Learning (Average Queue, Epsilon, Mean Q-value, Action Distribution, **Q-table Heatmap**, Maximum No-Green Time, **Mean Absolute TD Error**, **Policy Change Rate**).
 
 ---
 
@@ -31,7 +30,6 @@ Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`s
 | **3. Công thức chính nằm ở đâu?** | **MP:** [calculate_pressures](src/mp.py#L17) | `P(a) = sum w_ij * (q_i - q_j)` cho các movement nhận `G`, với `w_ij = 1 / d_i` tính bằng `Fraction`. |
 | | **QL Reward:** [compute_reward](src/q_learning.py#L88) | 3 chế độ chọn qua `--reward`: `delta_queue` (`Q_t - Q_{t+1}`), `mean_queue` (`-Q_tb`), **`queue_wait` (`-Q_tb - lambda * W_max`, bản chốt với `lambda=0.1`)**. |
 | | **QL Update (Off-policy):** [update_q_value](src/q_learning.py#L171) | `target = r` nếu `done=True`, ngược lại `target = r + gamma * max Q(s', a')`; cập nhật `Q[s,a] += alpha * (target - Q[s,a])`. |
-| | **SARSA Update (On-policy):** [update_sarsa_value](src/sarsa.py#L21) | `target = r` nếu `done=True`, ngược lại `target = r + gamma * Q(s', a')` với `a'` được chọn thực tế bằng cùng `epsilon-greedy`. |
 | **4. SUMO nhận lệnh ở đâu?** | [SumoEnv.step](src/sumo_env.py#L265) & [_run_signal](src/sumo_env.py#L241) | Nếu đổi pha: vàng 3s → all-red tối thiểu 1s → giữ đỏ tiếp đến khi [_junction_vehicles](src/sumo_env.py#L219) rỗng → xanh mới 30s. Gọi `setRedYellowGreenState()` và `simulationStep()` từng giây. |
 | **5. Reward & kết quả tính ở đâu?** | [run_episode](src/q_learning.py#L289) | Gọi `max_incoming_waiting_time()` (khi dùng `queue_wait`), tính `compute_reward()`, cập nhật Q và ghi cột `max_wait`, `reward` vào `actions.csv`. |
 | | [read_metrics](src/evaluation_metrics.py#L150) & [upsert_summary](src/evaluation_metrics.py#L185) | Toàn bộ metric đánh giá (Waiting, Travel, Time Loss, Queue, Throughput, Completion, Teleport) tính chung tại `trip_metrics()` và `signal_metrics()`, rồi ghi vào `result.json` và `results/summary.csv`. |
@@ -79,7 +77,7 @@ Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`s
 
 ---
 
-## 6. 4 câu hỏi hay bị hỏi khi thuyết trình (trả lời ngắn từ số liệu thật)
+## 6. 3 câu hỏi hay bị hỏi khi thuyết trình (trả lời ngắn từ số liệu thật)
 
 1. **Vì sao `reward` âm liên tục với `gamma = 0.95` lại kéo giá trị Q xuống khoảng `-155` đến `-210`?**
    - Trong môi trường đèn giao thông, `reward = -mean_queue - 0.1 * max_wait` luôn âm (trung bình khoảng `-8` đến `-11` mỗi quyết định).
@@ -94,8 +92,3 @@ Tài liệu này giúp bạn nắm nhanh toàn bộ kiến trúc mã nguồn (`s
 3. **Vì sao `exp_seed=27` của Q-Learning trên `ingolstadt1` bị kẹt pha 2 suốt 117 quyết định liên tiếp?**
    - Do thứ tự khám phá ngẫu nhiên, tại trạng thái `(0, 2, 0)` (pha 0 đông nhất, pha 2 đang rỗng), bảng Q học lệch thành `Q = [-197.5, -186.2, -203.5]` — **pha 2 thắng pha 0**.
    - Khi chuyển sang evaluate tham lam (`epsilon = 0`), agent luôn chọn pha 2 ở trạng thái đó và tự khóa vào vòng lặp giữ pha 2 (`eval_dist = {2: 118, 4: 2}`), bỏ đói hoàn toàn pha 0 và pha 4 (`undeparted = 1.031` xe, `completion = 36,5%`).
-
-4. **Khác biệt bản chất giữa `max Q(s', a')` (Q-Learning, Off-policy) và `Q(s', a')` (SARSA, On-policy) khi khám phá bằng `epsilon-greedy`?**
-   - **Q-Learning** cập nhật **lạc quan** theo hành động tốt nhất lý thuyết (`max_a' Q(s', a')`), bỏ qua việc khi train agent vẫn chọn ngẫu nhiên theo `epsilon`. Điều này giúp khám phá tích cực nhưng dễ nhạy với ước lượng lệch ở một vài seed.
-   - **SARSA** cập nhật theo **hành động thực tế `a'`** vừa chọn bằng `epsilon-greedy` nên thận trọng hơn.
-   - Bằng chứng thực nghiệm trong dự án: trên `ingolstadt1` (`n=3` `exploration_seed`: `7, 17, 27`), SARSA ổn định hơn hẳn (**`96,35 ± 4,17%`** so với Q-Learning **`75,08 ± 33,52%`**, không bị sập ở `exp_seed=27`). Ngược lại, trên `cologne1` 8 pha ở 1 cặp seed (`exp_seed=7`, `eval seed=42`), Q-Learning phủ đủ 8/8 pha (`90,5%`) trong khi SARSA bỏ quên pha 0 (`78,7%`).

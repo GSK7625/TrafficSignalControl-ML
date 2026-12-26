@@ -30,7 +30,7 @@ def test_build_evaluate_command_validation():
     with pytest.raises(ValueError):
         gui.build_evaluate_command("python", map_name="cologne1", algorithm="QL", seed=42, model="")
     with pytest.raises(ValueError):
-        gui.build_evaluate_command("python", map_name="cologne1", algorithm="SARSA", seed=42, model="  ")
+        gui.build_evaluate_command("python", map_name="cologne1", algorithm="SARSA", seed=42, model="experiments/m.json")
     with pytest.raises(ValueError):
         gui.build_evaluate_command("python", map_name="cologne1", algorithm="FT", seed=42, name="bad name!")
     with pytest.raises(ValueError):
@@ -44,7 +44,7 @@ def test_build_evaluate_command_validation():
     assert "--model" in cmd and "experiments/m.json" in cmd
 
 
-def test_build_train_command_ql_and_sarsa():
+def test_build_train_command_ql():
     base = dict(
         map_name="ingolstadt1",
         output_dir="experiments/run1",
@@ -66,9 +66,10 @@ def test_build_train_command_ql_and_sarsa():
     assert ql_cmd[1].endswith("q_learning.py")
     assert "--alpha-min" in ql_cmd and "0.02" in ql_cmd
 
-    sarsa_cmd = gui.build_train_command("python", algorithm="SARSA", **base)
-    assert sarsa_cmd[1].endswith("sarsa.py")
-    assert "--alpha-min" not in sarsa_cmd
+    base_no_decay = {**base, "alpha_min": ""}
+    ql_cmd_fixed = gui.build_train_command("python", algorithm="Q-Learning", **base_no_decay)
+    assert ql_cmd_fixed[1].endswith("q_learning.py")
+    assert "--alpha-min" not in ql_cmd_fixed
 
 
 def test_build_train_command_validation():

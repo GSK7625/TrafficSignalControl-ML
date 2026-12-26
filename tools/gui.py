@@ -22,8 +22,8 @@ SUMMARY_PATH = RESULTS_DIR / "summary.csv"
 EXPERIMENTS_DIR = ROOT / "experiments"
 
 MAPS = ("cologne1", "ingolstadt1")
-EVAL_ALGORITHMS = ("FT", "MP", "QL", "SARSA")
-TRAIN_ALGORITHMS = ("Q-Learning", "SARSA")
+EVAL_ALGORITHMS = ("FT", "MP", "QL")
+TRAIN_ALGORITHMS = ("Q-Learning",)
 REWARD_TYPES = ("queue_wait", "mean_queue", "delta_queue")
 STATE_SCHEMES = ("phase_demand", "phase_demand_wait")
 
@@ -79,7 +79,7 @@ def build_evaluate_command(python_exe, *, map_name, algorithm, seed, name="", mo
         cmd.extend(["--name", clean_name])
 
     clean_model = str(model).strip()
-    if algorithm in ("QL", "SARSA"):
+    if algorithm == "QL":
         if not clean_model:
             raise ValueError(f"Thuat toan {algorithm} bat buoc phai chon file model Q-table (.json).")
         cmd.extend(["--model", clean_model])
@@ -109,7 +109,7 @@ def build_train_command(
     seed,
     exploration_seed,
 ):
-    """Tao danh sach tham so CLI goi src/q_learning.py hoac src/sarsa.py."""
+    """Tao danh sach tham so CLI goi src/q_learning.py."""
     if algorithm not in TRAIN_ALGORITHMS:
         raise ValueError(f"Thuat toan huan luyen khong hop le: {algorithm}")
     if map_name not in MAPS:
@@ -144,7 +144,7 @@ def build_train_command(
     if not 0 <= eps_min <= eps_start <= 1:
         raise ValueError("Can thoa man 0 <= epsilon_min <= epsilon_start <= 1.")
 
-    script = SRC_DIR / ("q_learning.py" if algorithm == "Q-Learning" else "sarsa.py")
+    script = SRC_DIR / "q_learning.py"
     cmd = [
         str(python_exe),
         str(script),
@@ -164,9 +164,8 @@ def build_train_command(
         "--overdue-seconds", str(overdue_s),
     ]
 
-    # Chi q_learning.py ho tro --alpha-min; sarsa.py giu co dinh alpha.
     clean_alpha_min = str(alpha_min).strip()
-    if algorithm == "Q-Learning" and clean_alpha_min:
+    if clean_alpha_min:
         alpha_min_val = _parse_float(clean_alpha_min, "Alpha min")
         if not 0 < alpha_min_val <= alpha_val:
             raise ValueError("Alpha min phai nam trong khoang (0, alpha].")
@@ -196,7 +195,7 @@ def build_compare_command(python_exe, *, map_name, output_path, seed=None, names
 
 
 def parse_training_progress(line):
-    """Doc tien trinh mot episode tu dong JSON stdout cua q_learning.py / sarsa.py."""
+    """Doc tien trinh mot episode tu dong JSON stdout cua q_learning.py."""
     text = line.strip()
     if not text.startswith("{"):
         return None
@@ -339,7 +338,7 @@ class TrafficControlApp:
         ).pack(side="left")
         ttk.Label(
             header,
-            text="  |  SUMO / TraCI — Fixed-Time · Max-Pressure · Q-Learning · SARSA",
+            text="  |  SUMO / TraCI — Fixed-Time · Max-Pressure · Q-Learning",
             foreground="#555555",
         ).pack(side="left")
 
@@ -416,7 +415,7 @@ class TrafficControlApp:
         self._action_buttons.append(run_btn)
 
     def _build_train_tab(self):
-        frame = ttk.LabelFrame(self.train_tab, text="Cấu hình huấn luyện (src/q_learning.py / src/sarsa.py)", padding=12)
+        frame = ttk.LabelFrame(self.train_tab, text="Cấu hình huấn luyện (src/q_learning.py)", padding=12)
         frame.pack(fill="x")
         for col in (1, 3):
             frame.columnconfigure(col, weight=1)
@@ -591,7 +590,7 @@ class TrafficControlApp:
         self.log_text.pack(fill="both", expand=True)
 
     def _on_eval_algo_change(self):
-        needs_model = self.eval_algo_var.get() in ("QL", "SARSA")
+        needs_model = self.eval_algo_var.get() == "QL"
         state = "normal" if needs_model else "disabled"
         self.eval_model_entry.configure(state=state)
         self.eval_model_btn.configure(state=state)
@@ -599,10 +598,7 @@ class TrafficControlApp:
     def _on_train_algo_change(self):
         if self.train_alpha_min_entry is None:
             return
-        if self.train_algo_var.get() == "Q-Learning":
-            self.train_alpha_min_entry.configure(state="normal")
-        else:
-            self.train_alpha_min_entry.configure(state="disabled")
+        self.train_alpha_min_entry.configure(state="normal")
 
     def _browse_model(self):
         initial_dir = EXPERIMENTS_DIR if EXPERIMENTS_DIR.exists() else ROOT

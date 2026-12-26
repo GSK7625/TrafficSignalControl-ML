@@ -3,11 +3,11 @@
 **Tên đề tài:** *Ứng dụng thuật toán Q-Learning trong điều khiển tín hiệu đèn giao thông thích ứng trên môi trường mô phỏng SUMO.*
 
 - **Công nghệ:** Python, SUMO + TraCI (`libsumo` khi chạy không GUI, `traci` khi chạy `--gui`), Matplotlib.
-- **Thuật toán chính:** Tabular Q-Learning (`QL`, Off-policy) và mở rộng Tabular SARSA (`SARSA`, On-policy).
+- **Thuật toán chính:** Tabular Q-Learning (`QL`, Off-policy).
 - **Thuật toán đối chứng:** Fixed-Time (`FT`), Max-Pressure (`MP`).
 - **Bản đồ:** `ingolstadt1` (3 pha xanh: `0, 2, 4`; 1.716 xe) và `cologne1` (8 pha xanh: `0..7`; 2.015 xe).
 - **Thời gian mô phỏng:** 3.600 giây/lượt (an toàn pha: chỉ dùng pha xanh bảo vệ `G`, vàng 3s, đỏ tối thiểu 1s và chờ giải tỏa nút tại [SumoEnv._junction_vehicles](src/sumo_env.py#L219)).
-- **Kiểm thử tự động:** `pytest` đạt **97/97 test pass**.
+- **Kiểm thử tự động:** `pytest` đạt **101/101 test pass**.
 
 ---
 
@@ -148,55 +148,18 @@ Biểu đồ tổng hợp 4 trục tham số: [stage3_hyperparams_ingolstadt1.pn
 
 ---
 
-## 5. So sánh On-policy (SARSA) và Off-policy (Q-Learning)
+## 5. Hạn chế và hướng phát triển
 
-Cài đặt tại [src/sarsa.py](src/sarsa.py) — dùng chung môi trường, state `phase_demand`, reward `queue_wait` ($\lambda = 0.1$), `100` episode, `decay=80`, `seed=23423`, `exploration_seed=7` và đánh giá công bằng qua [src/evaluate.py](src/evaluate.py) (`seed=42`, `teleports=0`, `collisions=0`).
-
-- **Q-Learning (Off-policy):** $Q(s,a) \leftarrow Q(s,a) + \alpha\big[r + \gamma \max_{a'} Q(s',a') - Q(s,a)\big]$
-- **SARSA (On-policy):** $Q(s,a) \leftarrow Q(s,a) + \alpha\big[r + \gamma Q(s',a') - Q(s,a)\big]$ (với $a'$ được chọn thực tế theo chính sách $\epsilon$-greedy)
-
-| Bản đồ | Thuật toán | Compl% | Valid | Wait (s) | Queue | Undep | Max No-Green (s) | Phân bố pha |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| `ingolstadt1` | **FT** | 99,1% | 1.701 | 21,72 | 6,67 | 1 | 69 | Đều |
-| `ingolstadt1` | **MP** | 99,1% | 1.701 | 24,38 | 4,64 | 1 | 238 | — |
-| `ingolstadt1` | `QL_r3_pd_ep100` | 97,4% | 1.672 | 32,93 | **4,91** | 8 | 298 | `{0:51, 2:32, 4:24}` |
-| `ingolstadt1` | **`SARSA_r3_pd_ep100`** | **98,4%** | **1.688** | **30,33** | 5,10 | 8 | **272** | `{0:45, 2:36, 4:25}` |
-| `cologne1` | **FT** | 96,9% | 1.952 | 112,32 | 58,15 | 8 | 239 | Đều |
-| `cologne1` | **MP** | 98,4% | 1.983 | 38,36 | 19,50 | 5 | 2.281 | — |
-| `cologne1` | **`QL_r3_pd_ep100`** | **90,5%** | **1.823** | 117,02 | 51,43 | **81** | **3.140** | Phủ 8/8 pha |
-| `cologne1` | `SARSA_r3_pd_ep100` | 78,7% | 1.586 | **105,72** | **49,26** | 370 | 3.600 | Bỏ quên pha 0 |
-
-### Độ ổn định theo `exploration_seed` của SARSA trên `ingolstadt1` (`n=3`: `7, 17, 27`, SUMO `seed=42`)
-
-| `exploration_seed` | Compl% | Valid | Wait (s) | Queue | Undep | Max No-Green (s) |
-|---|---:|---:|---:|---:|---:|---:|
-| `7*` | 98,4% | 1.688 | 30,3 | 5,10 | 8 | **272** |
-| `17` | 91,6% | 1.571 | 24,4 | **4,54** | 98 | 850 |
-| `27` | **99,1%** | **1.701** | **23,2** | 4,71 | **1** | 306 |
-| **SARSA (TB ± SD)** | **96,35 ± 4,17%** | — | **25,97 ± 3,83** | **4,78 ± 0,29** | — | **476 ± 324** |
-| *Đối chiếu QL (TB ± SD)* | *75,08 ± 33,52%* | — | *21,12 ± 17,20* | *8,46 ± 6,48* | — | *1.492 ± 1.831* |
-
-*(Cả 3 lượt evaluate đều có `teleports = 0`, `collisions = 0`. Riêng trong lúc **train** `sarsa_exp_27` ở episode 46/100 với `epsilon=0.459`, `sumo_seed=23468` có ghi nhận 1 va chạm/teleport trong nút giao giữa `h7480c2:1` và xe buýt `50_frequency1.21`; 99 episode train còn lại đều bằng 0.)*
-
-**Nhận xét ngắn:** Trên bản đồ nhỏ 3 pha (`ingolstadt1`), qua kiểm chứng `n=3` `exploration_seed` (`7, 17, 27`), **SARSA ổn định hơn rõ rệt so với Q-Learning** (`96,35 ± 4,17%` vs `75,08 ± 33,52%`, không bị sập ở `exp_seed=27` như QL `36,5%`). Trên bản đồ 8 pha (`cologne1`), Q-Learning (Off-policy) học lạc quan theo `max Q(s', a')` nên phủ đủ cả 8/8 pha và đạt `90,5%`, trong khi SARSA bỏ quên pha 0 (`78,7%`, dù hàng đợi trung bình thấp hơn chút: `49,26` vs `51,43`) — riêng kết quả `cologne1` hiện mới chạy với 1 cặp seed (`exp_seed=7`, `eval seed=42`).
-
-Biểu đồ học SARSA (8 ảnh/bản đồ): `experiments/stage4_sarsa/plots_ingolstadt1/` và `experiments/stage4_sarsa/plots_cologne1/`.
-
----
-
-## 6. Hạn chế và hướng phát triển
-
-- **Hạn chế của Tabular Q-Learning & SARSA:** Dễ nhạy với `exploration_seed`, mất thông tin chi tiết khi rời rạc hóa state (`phase_demand`), và khó mở rộng khi số pha/làn tăng (**Curse of Dimensionality**).
+- **Hạn chế của Tabular Q-Learning:** Dễ nhạy với `exploration_seed`, mất thông tin chi tiết khi rời rạc hóa state (`phase_demand`), và khó mở rộng khi số pha/làn tăng (**Curse of Dimensionality**).
 - **Hướng mở rộng:**
   1. **DQN:** Thay bảng Q bằng mạng nơ-ron để nhận vector hàng đợi & thời gian chờ liên tục mà không bị bùng nổ không gian trạng thái.
-  2. **Đa nút giao (`cologne3`):** Nghiên cứu phối hợp nhiều nút giao (Multi-Agent RL).
+  2. **Đa nút giao:** Nghiên cứu phối hợp nhiều nút giao (Multi-Agent RL).
 
 ---
 
-## 7. Dữ liệu thô liên quan
+## 6. Dữ liệu thô liên quan
 
-- Kết quả đánh giá chính thức: `results/summary.csv`, `results/<map>/QL_r3_pd_ep100_seed42/`, `results/<map>/SARSA_r3_pd_ep100_seed42/`.
+- Kết quả đánh giá chính thức: `results/summary.csv`, `results/<map>/QL_r3_pd_ep100_seed42/`.
 - Thực nghiệm Giai đoạn 1: `experiments/stage1/`.
 - Biểu đồ Giai đoạn 2: `experiments/stage2/`.
 - Thực nghiệm & CSV Giai đoạn 3: `experiments/stage3/` ([hyperparam_summary.csv](experiments/stage3/hyperparam_summary.csv), [sumo_seeds_summary.csv](experiments/stage3/sumo_seeds_summary.csv), [exploration_seeds_summary.csv](experiments/stage3/exploration_seeds_summary.csv), [convergence_summary.csv](experiments/stage3/convergence_summary.csv), [plots_alpha_decay_ep200/](experiments/stage3/plots_alpha_decay_ep200/)).
-- Thực nghiệm & biểu đồ SARSA: `experiments/stage4_sarsa/` ([exploration_seeds_summary.csv](experiments/stage4_sarsa/exploration_seeds_summary.csv)).
